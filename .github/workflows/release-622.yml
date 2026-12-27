@@ -6,10 +6,16 @@ on:
 permissions:
   contents: read
 jobs:
-  test:
+  media:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update && sudo apt-get install -y libasound2-dev libwayland-dev libffi-dev ffmpeg fonts-dejavu-core
-      - run: rustup toolchain install 1.95.0 --profile minimal
-      - run: cargo +1.95.0 test --locked --features eframe/x11
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm clang libvpl-dev libva-dev libdrm-dev libass-dev libfreetype-dev libfontconfig-dev libharfbuzz-dev libfribidi-dev libdav1d-dev libxml2-dev liblzma-dev libbz2-dev meson ninja-build
+          bash packaging/ffmpeg-linux.sh
+          tar czf media.tgz runtime
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-media
+          path: media.tgz
