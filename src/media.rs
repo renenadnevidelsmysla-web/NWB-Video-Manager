@@ -174,6 +174,21 @@ fn path_candidates(filename: &str) -> Vec<PathBuf> {
 }
 
 pub fn find_ffmpeg() -> Option<PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        static PAIR: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+        return PAIR.get_or_init(|| {
+            let system = std::env::var("NWB_SYSTEM_FFMPEG").as_deref() == Ok("1");
+            path_candidates("ffmpeg").into_iter().skip(usize::from(system)).find(|p| {
+                [p.clone(), p.with_file_name("ffprobe")].iter().all(|tool| {
+                    tool.is_file() && std::process::Command::new(tool).arg("-version")
+                        .stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null())
+                        .stderr(std::process::Stdio::null()).status().is_ok_and(|s| s.success())
+                })
+            })
+        }).clone();
+    }
+    #[cfg(not(target_os = "linux"))]
     path_candidates("ffmpeg").into_iter().find(|p| {
         p.is_file() && p.with_file_name(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }).is_file()
     })

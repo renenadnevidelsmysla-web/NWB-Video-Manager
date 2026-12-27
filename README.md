@@ -2,7 +2,7 @@
   <img src="assets/icons/heart.png" width="92" height="92" alt="">
   <h1>NWB Video Manager</h1>
   <p><strong>Сжатие видео на GPU, монтаж, аудиодорожки и субтитры</strong></p>
-  <p>6.2.1 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (бета) &nbsp; · &nbsp; Rust + FFmpeg</p>
+  <p>6.2.2 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (бета) &nbsp; · &nbsp; Rust + FFmpeg</p>
   <p>
     <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases"><strong>Скачать программу</strong></a>
     &nbsp; · &nbsp; <a href="#start">Быстрый старт</a>
@@ -70,7 +70,7 @@
 
 ## Системные требования
 
-Для сжатия нужен **аппаратный кодировщик H.265 или AV1**. Он может быть встроен в процессор или находиться на дискретной видеокарте. Поддержка воспроизведения кодека сама по себе не гарантирует возможность записи. В версии 6.2.1 программного кодирования видео на CPU нет.
+Для сжатия нужен **аппаратный кодировщик H.265 или AV1**. Он может быть встроен в процессор или находиться на дискретной видеокарте. Поддержка воспроизведения кодека сама по себе не гарантирует возможность записи. В версии 6.2.2 программного кодирования видео на CPU нет.
 
 | Компонент | Минимальные | Рекомендованные |
 | --- | --- | --- |
@@ -82,7 +82,7 @@
 
 
 **Windows** — Windows 10 и 11 x64.
-**Linux** — x86_64, glibc 2.35 или новее, X11 либо Wayland с XWayland, OpenGL, ALSA, системные FFmpeg и FFprobe. [Команды установки для популярных дистрибутивов](packaging/linux/README_RU.txt).
+**Linux** — x86_64, glibc 2.39 или новее, X11 либо Wayland с XWayland, OpenGL, ALSA, встроенные FFmpeg 9.1 и FFprobe (для системных задайте NWB_SYSTEM_FFMPEG=1). [Команды установки для популярных дистрибутивов](packaging/linux/README_RU.txt).
 
 ### Совместимость кодировщиков
 

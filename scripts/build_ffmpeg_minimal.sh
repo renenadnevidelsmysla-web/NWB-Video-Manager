@@ -19,6 +19,15 @@ VERSION="${NWB_FFMPEG_VERSION:-8.0.4}"
 # Dedicated workspace; no modifications to full vendor/ffmpeg or dist.
 WORK="$ROOT/.ffmpeg-build/$VERSION"
 mkdir -p "$WORK"; cd "$WORK"
+# Pin the headers locally. Newer system versions may require post-Pascal drivers.
+if [[ ! -f nv13.tar.gz ]]; then
+  curl -fsSL --retry 3 https://github.com/FFmpeg/nv-codec-headers/archive/refs/tags/n13.0.19.0.tar.gz -o nv13.tar.gz
+fi
+echo '86d15d1a7c0ac73a0eafdfc57bebfeba7da8264595bf531cf4d8db1c22940116  nv13.tar.gz' | sha256sum -c -
+tar xf nv13.tar.gz
+make -C nv-codec-headers-n13.0.19.0 install PREFIX="$WORK/nv13"
+export PKG_CONFIG_PATH="$WORK/nv13/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+pkg-config --exact-version=13.0.19.0 ffnvcodec
 ARCHIVE="ffmpeg-$VERSION.tar.xz"
 if [[ ! -f "$ARCHIVE" ]]; then curl --fail --location --proto '=https' --retry 3 "https://ffmpeg.org/releases/$ARCHIVE" -o "$ARCHIVE.part"; mv "$ARCHIVE.part" "$ARCHIVE"; fi
 if [[ -n "${NWB_FFMPEG_SHA256:-}" ]]; then printf '%s  %s\n' "$NWB_FFMPEG_SHA256" "$ARCHIVE" | sha256sum -c -; fi

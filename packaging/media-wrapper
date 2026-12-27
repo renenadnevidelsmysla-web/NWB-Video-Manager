@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+root=$(cd -- "$(dirname -- "$0")" && pwd)
+export LIBVA_DRIVERS_PATH="${LIBVA_DRIVERS_PATH:-/usr/lib/x86_64-linux-gnu/dri:/usr/lib64/dri:/usr/lib/dri}"
+export LD_LIBRARY_PATH="$root/runtime/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+exec "$root/runtime/bin/${0##*/}" "$@"
