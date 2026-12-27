@@ -1,0 +1,64 @@
+Unicode true
+RequestExecutionLevel user
+!include "MUI2.nsh"
+!include "x64.nsh"
+Name "NWB VIDEO 6.2.1"
+OutFile "NWB_VIDEO_6_2_1_Setup_x64.exe"
+InstallDir "$LOCALAPPDATA\Programs\NWB VIDEO"
+SetCompressor /SOLID lzma
+SetCompressorDictSize 32
+!define MUI_ICON "..\assets\icons\heart.ico"
+!define MUI_UNICON "..\assets\icons\heart.ico"
+!define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NWBVideo"
+VIProductVersion "6.2.1.0"
+VIAddVersionKey "ProductName" "NWB VIDEO"
+VIAddVersionKey "FileDescription" "NWB VIDEO Setup"
+VIAddVersionKey "FileVersion" "6.2.1"
+VIAddVersionKey "LegalCopyright" "NWB VIDEO"
+!define MUI_ABORTWARNING
+!insertmacro MUI_PAGE_WELCOME
+!insertmacro MUI_PAGE_COMPONENTS
+!insertmacro MUI_PAGE_INSTFILES
+!define MUI_FINISHPAGE_RUN "$INSTDIR\nwb-video.exe"
+!insertmacro MUI_PAGE_FINISH
+!insertmacro MUI_UNPAGE_CONFIRM
+!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro MUI_LANGUAGE "Russian"
+!insertmacro MUI_LANGUAGE "English"
+LangString DesktopLink ${LANG_RUSSIAN} "Ярлык на рабочем столе"
+LangString DesktopLink ${LANG_ENGLISH} "Desktop shortcut"
+Function .onInit
+  ${IfNot} ${RunningX64}
+    MessageBox MB_ICONSTOP "Windows x64 required."
+    Abort
+  ${EndIf}
+FunctionEnd
+Section "NWB VIDEO + FFmpeg"
+  SectionIn RO
+  SetOutPath "$INSTDIR"
+  File /r "payload\*"
+  WriteUninstaller "$INSTDIR\Uninstall.exe"
+  CreateShortcut "$SMPROGRAMS\NWB VIDEO.lnk" "$INSTDIR\nwb-video.exe"
+  WriteRegStr HKCU "${REGKEY}" "DisplayName" "NWB VIDEO"
+  WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "6.2.1"
+  WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\nwb-video.exe"
+  WriteRegStr HKCU "${REGKEY}" "InstallLocation" "$INSTDIR"
+  WriteRegStr HKCU "${REGKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
+  WriteRegDWORD HKCU "${REGKEY}" "NoModify" 1
+  WriteRegDWORD HKCU "${REGKEY}" "NoRepair" 1
+SectionEnd
+Section /o "$(DesktopLink)"
+  CreateShortcut "$DESKTOP\NWB VIDEO.lnk" "$INSTDIR\nwb-video.exe"
+  WriteRegDWORD HKCU "${REGKEY}" "Shortcut" 1
+SectionEnd
+Section "Uninstall"
+  ReadRegDWORD $0 HKCU "${REGKEY}" "Shortcut"
+  ${If} $0 == 1
+    Delete "$DESKTOP\NWB VIDEO.lnk"
+  ${EndIf}
+  Delete "$SMPROGRAMS\NWB VIDEO.lnk"
+  !include "remove.nsh"
+  Delete "$INSTDIR\Uninstall.exe"
+  RMDir "$INSTDIR"
+  DeleteRegKey HKCU "${REGKEY}"
+SectionEnd

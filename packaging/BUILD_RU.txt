@@ -1,0 +1,19 @@
+Linux x86_64
+Сборка из корня проекта с Rust 1.95 и системными библиотеками разработки ALSA,
+Wayland, libffi, pkg-config, gcc. В Debian нужны libasound2-dev libwayland-dev
+libffi-dev pkg-config build-essential.
+cargo build --locked --release --features eframe/x11
+Скопируйте target/release/nwb-video, assets/icons/heart.png и содержимое
+packaging/linux в один каталог, добавьте assets/fonts/*.txt в подкаталог licenses.
+Для совместимости со старыми дистрибутивами собирайте на целевой или более старой glibc.
+Тесты с установленным FFmpeg и шрифтом DejaVu Sans
+NWB_TEST_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf cargo test --locked --features eframe/x11 -- --include-ignored
+
+Windows x64
+Сначала создайте чистый dist-minimal по README_RU.md или используйте распакованный
+каталог portable с nwb-video.exe, ffmpeg.exe, ffprobe.exe, DLL и лицензиями.
+Установите NSIS 3 (makensis в PATH) и Python 3.10+. Выполните из корня
+python packaging/windows.py dist-minimal
+В packaging появятся EXE установщика и переносимый ZIP. Для повторной сборки
+уберите созданный ранее каталог packaging/payload. Скрипт упакует всё содержимое
+указанного каталога, не кладите туда пользовательские настройки или видео.

@@ -1,0 +1,389 @@
+use crate::{
+    media::{self, hidden_command},
+    models::Preset,
+};
+use anyhow::{Context, Result, ensure};
+use eframe::egui;
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
+};
+
+const MODES: [&str; 6] = [
+    "Максимальное качество",
+    "Оптимальный",
+    "Экономичный",
+    "Под размер",
+    "Свой SSIM",
+    "Свой VMAF",
+];
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Goal {
+    mode: usize,
+    resize: bool,
+    mb: f64,
+    ssim: f64,
+    vmaf: f64,
+}
+impl Default for Goal {
+    fn default() -> Self {
+        Self {
+            mode: 1,
+            resize: false,
+            mb: 500.,
+            ssim: 0.96,
+            vmaf: 93.,
+        }
+    }
+}
+impl Goal {
+    fn threshold(self) -> f64 {
+        [0.985, 0.96, 0.92, self.mb * 1048576., self.ssim, self.vmaf][self.mode]
+    }
+    fn pass(self, score: f64, size: u64) -> bool {
+        if self.mode == 3 {
+            size as f64 <= self.threshold()
+        } else {
+            score >= self.threshold()
+        }
+    }
+}
+struct Row {
+    p: Preset,
+    score: f64,
+    estimate: media::SizeEstimate,
+    pass: bool,
+}
+enum Event {
+    Status(String),
+    Done(Result<Vec<Row>>),
+}
+#[derive(Default)]
+pub struct Auto {
+    pub open: bool,
+    quick_requested:bool, quick_running:bool,
+    goal: Goal,
+    rows: Vec<Row>,
+    key: String,
+    rx: Option<mpsc::Receiver<Event>>,
+    stop: Arc<AtomicBool>,
+    status: String,
+}
+impl Drop for Auto {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
+}
+fn levels(short: u32, enabled: bool) -> Vec<u32> {
+    let mut out = vec![short];
+    if enabled {
+        out.extend(
+            [2160, 1440, 1080, 720, 480]
+                .into_iter()
+                .filter(|&v| v < short),
+        );
+    }
+    out
+}
+fn metric(
+    exe: &Path,
+    src: &Path,
+    clip: &Path,
+    t: f64,
+    w: u32,
+    h: u32,
+    fps: f64,
+    vmaf: bool,
+    stop: &AtomicBool,
+) -> Result<f64> {
+    let filter = if vmaf { "libvmaf=model=path=vmaf_v0.6.1.json:shortest=1" } else { "ssim=shortest=1" };
+    let g = format!(
+        "[0:V:0]setpts=PTS-STARTPTS,scale={w}:{h}:flags=lanczos,setsar=1,fps={fps:.6},format=yuv420p,settb=AVTB[a];[1:V:0]setpts=PTS-STARTPTS,scale={w}:{h}:flags=lanczos,setsar=1,fps={fps:.6},format=yuv420p,settb=AVTB[b];[b][a]{filter}[out]"
+    );
+    let mut cmd = hidden_command(exe);
+    // NWB_EXTERNAL_VMAF
+    if vmaf {
+        let folder = clip.parent().context("Missing sample directory")?;
+        std::fs::write(folder.join("vmaf_v0.6.1.json"), include_bytes!("../scripts/vmaf_v0.6.1.json"))?;
+        cmd.current_dir(folder);
+    }
+    cmd.args([
+        "-nostdin",
+        "-hide_banner",
+        "-nostats",
+        "-ss",
+        &format!("{t:.9}"),
+        "-t",
+        "3",
+        "-i",
+    ])
+    .arg(src)
+    .arg("-i")
+    .arg(clip)
+    .args([
+        "-filter_complex",
+        &g,
+        "-map",
+        "[out]",
+        "-an",
+        "-c:v",
+        "rawvideo",
+        "-f",
+        "null",
+        "-",
+    ]);
+    let out = media::output_interruptible(&mut cmd, Some(stop))?;
+    let log = String::from_utf8_lossy(&out.stderr);
+    ensure!(
+        out.status.success(),
+        "{}",crate::local_format!("Ошибка {filter}. Проверьте комплект FFmpeg 4.5. {}","{filter} {nwb_part2} {}",[nwb_part2="error. Check FFmpeg."],
+        log.lines().rev().take(4).collect::<Vec<_>>().join(" ")
+    ));
+    let token = if vmaf { "VMAF score:" } else { "All:" };
+    let value = log
+        .rsplit_once(token)
+        .and_then(|(_, s)| s.split_whitespace().next())
+        .context(crate::settings::text("Не удалось измерить качество"))?
+        .parse::<f64>()?;
+    ensure!(value.is_finite(), crate::settings::text("Нет оценки качества"));
+    Ok(value)
+}
+fn search(
+    path: PathBuf,
+    original: Preset,
+    goal: Goal,
+    tx: &mpsc::Sender<Event>,
+    stop: &AtomicBool,
+) -> Result<Vec<Row>> {
+    let exe = media::find_ffmpeg().context(crate::settings::text("Нет FFmpeg"))?;
+    let probe = media::find_ffprobe(Some(&exe)).context(crate::settings::text("Нет ffprobe"))?;
+    let info = media::probe_media_interruptible(&path, &probe, Some(stop))?;
+    let (w, h, fps) = media::selected_output_params(&original, &info);
+    let mut results = vec![];
+    ensure!(!goal.resize || w.min(h)>=480, crate::settings::text("Текущая короткая сторона меньше 480. Выберите «Только CQ» или задайте не менее 480p."));
+    let dir = tempfile::tempdir()?;
+    let clip = dir.path().join("sample.mp4");
+    let mut base = original.clone();
+    base.track = None;
+    base.cuts.clear();
+    base.fx = Default::default();
+    base.watermarks.clear();
+    base.preview_enabled = false;
+    base.intro_enabled = false;
+    base.outro_enabled = false;
+    let mut refp = base.clone();
+    refp.resolution_mode = "source".into();
+    let (rw, rh, _) = media::selected_output_params(&refp, &info);
+    for side in levels(w.min(h), goal.resize) {
+        let mut p = original.clone();
+        if side < w.min(h) {
+            p.resolution_mode = format!("{side}p");
+        }
+        let mut low = 1i32;
+        let mut high = 51i32;
+        let mut best = None;
+        let mut last = None;
+        while low <= high {
+            ensure!(!stop.load(Ordering::Relaxed), crate::settings::text("Подбор отменён"));
+            let cq = (low + high) / 2;
+            p.cq = cq as u8;
+            let _ = tx.send(Event::Status(crate::local_format!("Проверка   {side}p   ·   CQ {cq}","{nwb_part0}   {side}{nwb_part2} {cq}",[nwb_part0="Testing",nwb_part2="p   ·   CQ"])));
+            let mut score = 0.;
+            let mut size = None;
+            if goal.mode == 3 {
+                size = Some(media::estimate_output_size(&exe, &probe, &path, &p, stop)?);
+            } else {
+                base.cq = p.cq;
+                base.resolution_mode = p.resolution_mode.clone();
+                let times = if info.video_duration <= 6. {
+                    vec![0.]
+                } else {
+                    vec![0.18, 0.68]
+                };
+                for &fraction in &times {
+                    let t = fraction * (info.video_duration - 3.).max(0.);
+                    media::compare_clip(&path, &base, t, 3., &clip, stop)?;
+                    score += metric(&exe, &path, &clip, t, rw, rh, fps, goal.mode == 5, stop)?
+                        / times.len() as f64;
+                }
+            }
+            let pass = goal.pass(score, size.as_ref().map_or(0, |x| x.bytes));
+            let value = (p.clone(), score, size);
+            if pass {
+                best = Some(value);
+            } else {
+                last = Some(value);
+            }
+            if pass == (goal.mode == 3) {
+                high = cq - 1;
+            } else {
+                low = cq + 1;
+            }
+        }
+        let pass = best.is_some();
+        let (p, score, size) = best.or(last).context(crate::settings::text("Нет проб"))?;
+        let estimate = if let Some(v) = size {
+            v
+        } else {
+            media::estimate_output_size(&exe, &probe, &path, &p, stop)?
+        };
+        results.push(Row {
+            p,
+            estimate,
+            score,
+            pass,
+        });
+    }
+    Ok(results)
+}
+impl Auto {
+    pub fn quick(&mut self){
+        self.open=true;
+        self.goal=Goal::default();
+        self.rows.clear();
+        self.status.clear();
+        self.quick_requested=true;
+        self.quick_running=false;
+    }
+    pub fn busy(&self) -> bool {
+        self.rx.is_some()
+    }
+    pub fn poll(&mut self) {
+        if let Some(rx) = &self.rx {
+            match rx.try_recv() {
+                Ok(Event::Status(s)) => self.status = s,
+                Ok(Event::Done(r)) => {
+                    self.rx = None;
+                    self.status.clear();
+                    if self.stop.load(Ordering::Relaxed) {
+                        self.status = crate::settings::text("Подбор отменён").into();
+                    } else {
+                        match r {
+                            Ok(rows) => self.rows = rows,
+                            Err(e) => self.status = format!("{e:#}"),
+                        }
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.rx = None;
+                    self.status = crate::settings::text("Анализ остановлен").into();
+                }
+                _ => {}
+            }
+        }
+    }
+    pub fn ui(
+        &mut self,
+        ctx: &egui::Context,
+        path: &Path,
+        p: &Preset,
+        ready: bool,
+    ) -> Option<Preset> {
+        let mut apply = None;
+        let mut open = self.open;
+        egui::Window::new(egui::RichText::new(crate::settings::text("Автоподбор качества")).color(crate::palette::ink())).open(&mut open).default_width(650.).resizable(true).show(ctx,|ui|{
+ ui.visuals_mut().override_text_color = Some(crate::palette::ink()); ui.strong(path.file_name().unwrap_or_default().to_string_lossy());
+ ui.add_enabled_ui(!self.busy() && !self.quick_requested,|ui|{
+ ui.horizontal_wrapped(|ui|{ui.selectable_value(&mut self.goal.resize,false,crate::settings::text("Только CQ"));ui.selectable_value(&mut self.goal.resize,true,crate::settings::text("CQ и разрешение до 480p"));});
+ ui.horizontal_wrapped(|ui|{
+ egui::ComboBox::from_id_salt("goal").selected_text(crate::settings::text(MODES[self.goal.mode])).show_ui(ui,|ui|{ui.visuals_mut().override_text_color=Some(crate::palette::ink());for(i,s)in MODES.iter().enumerate(){ui.selectable_value(&mut self.goal.mode,i,crate::settings::text(s));}});
+ match self.goal.mode{
+ 3=>{ui.add(egui::DragValue::new(&mut self.goal.mb).range(1.0..=1000000.).suffix(crate::settings::text(" МБ")));},
+ 4=>{ui.add(egui::Slider::new(&mut self.goal.ssim,0.7..=1.0).fixed_decimals(3));},
+ 5=>{ui.add(egui::Slider::new(&mut self.goal.vmaf,50.0..=100.));},
+ _=>{ui.label(format!("SSIM ≥ {:.3}",self.goal.threshold()));}
+ }
+ });
+ });
+ ui.label(crate::cq::hint());
+ ui.label(crate::settings::text("Расчёт веса по прикидкам, не точный показатель"));
+ let key=format!("{path:?}{:?}{:?}{:?}{:?}{:?}",self.goal,(&p.fx,&p.audio_plan),p.cuts,p.track.as_ref().map(Arc::as_ptr),serde_json::to_string(p));
+ if self.key!=key{self.rows.clear();if self.busy(){self.stop.store(true,Ordering::Relaxed);}}
+ if self.busy(){ui.horizontal(|ui|{ui.spinner();if ui.button(crate::settings::text("Отменить")).clicked(){self.stop.store(true,Ordering::Relaxed);}});}
+ else if (self.quick_requested && ready) || ui.add_enabled(ready,egui::Button::new(crate::settings::text("Подобрать"))).clicked(){
+ self.quick_running=std::mem::take(&mut self.quick_requested);
+ self.key=key;self.rows.clear();self.stop=Arc::default();let stop=self.stop.clone();
+ let goal=self.goal;let p=p.clone();let path=path.to_owned();let(tx,rx)=mpsc::channel();self.rx=Some(rx);
+ std::thread::spawn(move||{let r=search(path,p,goal,&tx,&stop);let _=tx.send(Event::Done(r));});
+ }
+ if !self.status.is_empty(){ui.label(&self.status);}
+ let recommended=if self.goal.mode==3 {self.rows.iter().position(|v|v.pass)}else{self.rows.iter().enumerate().filter(|(_,r)|r.pass).min_by_key(|(_,r)|r.estimate.bytes).map(|(i,_)|i)};
+ if self.quick_running && !self.busy(){
+    self.quick_running=false;
+    if let Some(i)=recommended{apply=Some(self.rows[i].p.clone());}
+ }
+ for(i,r)in self.rows.iter().enumerate(){ui.horizontal_wrapped(|ui|{
+ let e=&r.estimate;
+ ui.label(format!("{} × {}   CQ {}   ≈ {}   {:+.1}%",e.width,e.height,r.p.cq,media::size_text(e.bytes),100.*(e.bytes as f64/e.original_bytes.max(1) as f64-1.)));
+ if self.goal.mode!=3{ui.label(format!("{} {:.4}",if self.goal.mode==5{"VMAF"}else{"SSIM"},r.score));}
+ if !r.pass{ui.label(crate::settings::text("Цель не достигнута"));}else if ui.button(if Some(i)==recommended{crate::settings::text("Применить рекомендованный")}else{crate::settings::text("Применить")}).clicked(){apply=Some(r.p.clone());}
+ });}
+ });
+        self.open = open && apply.is_none();
+        if !self.open {self.quick_requested=false;self.quick_running=false;
+            self.stop.store(true, Ordering::Relaxed);
+        }
+        apply
+    }
+}
+#[test]
+fn floor() {
+    assert_eq!(levels(1080, true), [1080, 720, 480]);
+    assert_eq!(levels(360, true), [360]);
+    assert_eq!(levels(1440, false), [1440]);
+}
+#[test]
+#[ignore]
+fn identical_ssim(){
+let dir=tempfile::tempdir().unwrap();let path=dir.path().join("input.mp4");
+let exe=media::find_ffmpeg().unwrap();
+assert!(hidden_command(&exe).args(["-v","error","-f","lavfi","-i","testsrc2=size=480x640:rate=25","-t","2","-c:v","mpeg4"]).arg(&path).status().unwrap().success());
+let s=metric(&exe,&path,&path,0.,480,640,25.,false,&AtomicBool::new(false)).unwrap();assert!(s>0.999);
+}
+#[test]
+#[ignore]
+fn automatic_search(){
+ let dir=tempfile::tempdir().unwrap();let path=dir.path().join("auto.mp4");
+ let exe=media::find_ffmpeg().unwrap();
+ assert!(hidden_command(&exe).args(["-v","error","-f","lavfi","-i","testsrc2=size=512x640:rate=12","-t","1","-c:v","mpeg4"]).arg(&path).status().unwrap().success());
+ let p=Preset{codec:"libx264".into(),..Default::default()};
+ let(tx,_rx)=mpsc::channel();let stop=AtomicBool::new(false);
+ let rows=search(path.clone(),p.clone(),Goal{resize:true,mode:4,ssim:0.87,..Default::default()},&tx,&stop).unwrap();
+ assert_eq!(rows.len(),2);assert!(rows[0].pass);assert_eq!(rows[1].estimate.width,480);
+ let rows=search(path,p,Goal{mode:3,mb:1.,..Default::default()},&tx,&stop).unwrap();
+ assert_eq!(rows.len(),1);assert!(rows[0].pass);assert!(rows[0].estimate.bytes<=1048576);
+}
+
+#[test]
+#[ignore]
+fn quick_applies_optimal_cq_without_resizing(){
+    let dir=tempfile::tempdir().unwrap();
+    let path=dir.path().join("quick.mp4");
+    let exe=media::find_ffmpeg().unwrap();
+    assert!(hidden_command(&exe).args(["-v","error","-f","lavfi","-i","testsrc2=size=512x640:rate=12","-t","1","-c:v","mpeg4"]).arg(&path).status().unwrap().success());
+    let p=Preset{codec:"libx264".into(),..Default::default()};
+    let mut auto=Auto::default();
+    auto.goal.resize=true;
+    auto.goal.mode=3;
+    auto.quick();
+    assert_eq!(auto.goal.mode,1);
+    assert!(!auto.goal.resize);
+    let ctx=egui::Context::default();
+    let mut choice=None;
+    for _ in 0..3000 {
+        auto.poll();
+        let mut output=ctx.run_ui(Default::default(),|_|{
+            if auto.open {choice=auto.ui(&ctx,&path,&p,true);}
+        });output.textures_delta.clear();
+        if !auto.open || !auto.busy(){break}
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    let chosen=choice.expect(&auto.status);
+    assert_eq!(chosen.resolution_mode,p.resolution_mode);
+    assert!((1..=51).contains(&chosen.cq));
+    assert!(!auto.open);
+}

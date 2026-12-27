@@ -1,0 +1,4 @@
+Noto Sans CJK JP and SC (subsets for the NWB interface): © 2014-2021 Adobe (http://www.adobe.com/).
+Noto Sans Devanagari: Copyright 2015 Google Inc. All Rights Reserved.
+Noto Sans (extended Cyrillic and Latin subset): Copyright Google Inc. and Google LLC.
+Licensed under the SIL Open Font License 1.1. See LICENSE-CJK.txt and LICENSE-Noto.txt.
