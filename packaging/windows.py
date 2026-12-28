@@ -5,6 +5,10 @@ payload=folder/'payload'
 shutil.copytree(sys.argv[1],payload)
 for f in ['nwb-video.exe','ffmpeg.exe','ffprobe.exe','licenses']:
  assert (payload/f).exists()
+for language in ('EN','RU'):
+ guide=folder.parent/f'README_{language}.md'
+ shutil.copyfile(guide,payload/guide.name)
+ (payload/f'README_{language}.txt').write_text(guide.read_text(encoding="utf-8-sig"),encoding="utf-8-sig")
 files=sorted(payload.rglob('*'),reverse=True)
 with (folder/'remove.nsh').open('w',encoding='utf-8-sig') as m:
  for f in files:

@@ -1,114 +1,72 @@
 <div align="center">
   <img src="assets/icons/heart.png" width="92" height="92" alt="">
   <h1>NWB Video Manager</h1>
-  <p><strong>Сжатие видео на GPU, монтаж, аудиодорожки и субтитры</strong></p>
-  <p>6.2.3 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (бета) &nbsp; · &nbsp; Rust + FFmpeg</p>
-  <p>
-    <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases"><strong>Скачать программу</strong></a>
-    &nbsp; · &nbsp; <a href="#start">Быстрый старт</a>
-    &nbsp; · &nbsp; <a href="#requirements">Системные требования</a>
-    &nbsp; · &nbsp; <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/issues">Сообщить об ошибке</a>
-  </p>
+  <p>GPU video compression, editing, audio tracks and subtitles</p>
+  <p>6.2.3 · Windows x64 · Linux x86_64 (beta) · Rust + FFmpeg</p>
+  <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/latest">Download</a> ·
+  <a href="#start">Quick start</a> · <a href="#requirements">System requirements</a> ·
+  <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/issues">Report a problem</a>
 </div>
 
----
+NWB Video Manager can compress a folder of videos, trim a highlight or add a voice track and subtitles to a movie. Compare a short sample with the original before encoding the whole file. If you only need to change audio or add switchable subtitles, use **Copy video** to keep the original video stream.
 
-**NWB Video Manager** помогает сжать любые видео в любом количестве с любым желаемым качеством, подготовить игровой клип или добавить к фильму озвучку и субтитры. Перед обработкой можно сравнить несколько вариантов качества на одном фрагменте. Если меняется только звук или добавляются отключаемые субтитры, исходное видео можно сохранить без перекодирования.
+## Choose a download
 
-## Какую версию скачать
-
-Откройте [Releases](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases) и выберите желаемый вид программы.
-
-| Сборка | Когда выбрать | Как запустить |
+| Package | Best for | Getting started |
 | --- | --- | --- |
-| **Windows · Setup** | Для постоянной работы | Запустите установщик, выберите папку и ярлыки. |
-| **Windows · Portable** | Для запуска без установки | Распакуйте весь ZIP в отдельную папку и откройте `nwb-video.exe`. |
-| **Linux · Бета** | Для работы без Wine и Proton | Распакуйте `.tar.gz` и следуйте [инструкции для Linux](packaging/linux/README_RU.txt). |
+| Windows Setup | Regular use | Run the installer and choose a folder and shortcuts. |
+| Windows Portable | Running without installation | Extract the entire ZIP and run `nwb-video.exe`. Keep the DLLs and FFmpeg tools together. |
+| Linux beta | Native use without Wine or Proton | Extract the tar.gz and follow the [Linux instructions](packaging/linux/README_EN.txt). |
 
-В обе сборки Windows входят FFmpeg и FFprobe. Оставьте их и файлы DLL рядом с программой. Архивы **Source code** предназначены для самостоятельной сборки.
+All three downloads include FFmpeg and FFprobe. Choose a source archive only if you plan to build the program yourself.
 
 <a id="start"></a>
 
-## Быстрый старт
+## Quick start
 
-1. Перетащите файл или папку на вкладку **«Конвертация»**. Программа найдёт видео и во вложенных папках.
-2. Выберите режим по таблице ниже. Для первого сжатия попробуйте **H.265** и кнопку **«Авто»**.
-3. Проверьте папку вывода и нажмите **«Начать обработку»**. Если очередь пуста, программа добавит все импортированные видео с текущими настройками. Если задания уже есть, сначала проверьте вкладку **«Очередь»**.
+1. Drag files or a folder into **Conversion**. NWB searches subfolders too.
+2. For a first compression test, select **H.265** and **Auto**. Check the estimated size and compare a sample.
+3. Choose an output folder and click **Start processing**. An empty queue takes all imported videos with your current settings. If the queue already contains jobs, review them first.
 
-| Задача | Что выбрать |
+| Goal | Setting |
 | --- | --- |
-| Уменьшить размер видео | **H.265 / HEVC**. Для начала сравните короткий фрагмент с оригиналом. |
-| Попробовать более сильное сжатие | **AV1**, если его поддерживают видеокарта и устройство воспроизведения. Выигрыш в размере зависит от материала. |
-| Добавить озвучку или отключаемые субтитры | **«Копировать видео»**. Для субтитров выберите **«Софтсабы · MKV»**. |
-| Сделать субтитры видимыми в любом плеере | Снимите **«Копировать видео»** и выберите **«Хардсабы · MP4»**. Текст станет частью кадра. |
+| Reduce file size | Try H.265. Move the quality slider right to raise quality. Lower CQ usually means a larger file. |
+| Try AV1 | Check that the GPU can encode it and the destination device can play it. Size savings vary by source. |
+| Add voice-over or switchable subtitles | Use **Copy video** and **Soft subtitles · MKV**. |
+| Show subtitles in every player | Clear **Copy video** and choose **Burn in · MP4**. This changes the video frames. |
 
-> [!TIP]
-> **Чем меньше CQ, тем выше заданное качество** и больше файл. При ручной настройке двигайте ползунок вправо для повышения качества. Одинаковое значение CQ у разных кодировщиков может дать разный результат.
+## Common tasks
 
-## Что можно сделать
-
-### Сжать видеоархив
-
-- Сохранить структуру каталогов и пропустить уже обработанные файлы.
-- Отсеять ролики по кодеку или битрейту. В режиме массового сжатия пропустить файлы, для которых прогноз не показывает экономии.
-- Подобрать качество автоматически, с сохранением разрешения или с его уменьшением. Вертикальные ролики сохраняют пропорции.
-- Восстановить очередь после перезапуска, проверить историю ошибок и посмотреть, сколько места удалось освободить.
-
-### Подготовить клип
-
-- Обрезать начало и конец, вырезать лишний фрагмент, добавить заставку или финальный ролик.
-- Настроить громкость, шумоподавление и компрессор отдельно для каждой дорожки. Например, приглушить пики микрофона, оставив звук игры без изменений.
-- Прослушать дорожки вместе, дать им понятные названия и сохранить раздельно или свести в одну.
-
-### Подготовить субтитры
-
-- Импортировать ASS или SRT, создать реплики с привязкой к позиции плеера, исправить текст и время.
-- Извлечь встроенные текстовые субтитры, экспортировать SRT или заменить дорожку в копии MKV.
-- Настроить шрифт, положение, обводку и тень для встраиваемых в кадр субтитров.
+- **Archive videos.** Preserve folder structure, filter by codec and bitrate, skip finished files and avoid estimated size increases. Auto quality can keep the resolution or reduce it while preserving aspect ratio. Restore the queue and check savings in Statistics.
+- **Edit a clip.** Trim or cut segments and add an intro or outro. Reduce microphone noise and loud peaks independently of the game audio. Name tracks, listen together, then export separately or mix down.
+- **Prepare subtitles.** Import ASS or SRT, insert cues at the playhead, adjust timing, export SRT or replace a subtitle track in an MKV copy. For burned-in text, configure font, alignment, outline and shadow.
 
 <a id="requirements"></a>
 
-## Системные требования
+## System requirements
 
-Для сжатия нужен **аппаратный кодировщик H.265 или AV1**. Он может быть встроен в процессор или находиться на дискретной видеокарте. Поддержка воспроизведения кодека сама по себе не гарантирует возможность записи. В версии 6.2.3 программного кодирования видео на CPU нет.
+Compression requires a hardware H.265 or AV1 encoder. Playback support alone is insufficient. Version 6.2.3 does not offer CPU video encoding.
 
-| Компонент | Минимальные | Рекомендованные |
+| Component | Minimum target | Recommended |
 | --- | --- | --- |
-| Процессор | x86-64, 4 ядра Skylake или Zen 1| x86-64, 6 ядер Alder Lake или Zen 3|
-| Оперативная память | 8 ГБ | 12 ГБ |
-| Графика | GTX 1050ti ; AMD Radeon RX 560 ; Intel UHD 730 | RTX 4060 ; AMD RX 7600 ; Intel ARC B570 |
-| Экран | 1920 × 1080 | 1920 × 1080 и выше |
-| Накопитель | 256 ГБ SSD SATA | 512 ГБ SSD NVME |
+| CPU | x86-64, 4 cores, Skylake or Zen 1 | x86-64, 6 cores, Alder Lake or Zen 3 |
+| Memory | 8 GB | 12 GB |
+| Graphics | GTX 1050 Ti, RX 560 or UHD 730 | RTX 4060, RX 7600 or Arc B570 |
+| Display | 1920 × 1080 | 1920 × 1080 or higher |
+| Storage | 256 GB SATA SSD | 512 GB NVMe SSD |
 
+Windows 10 or 11 x64. Linux requires x86_64, glibc 2.39+, X11 or XWayland, OpenGL and ALSA. See [Linux setup](packaging/linux/README_EN.txt) for packages and the system FFmpeg override.
 
-**Windows** — Windows 10 и 11 x64.
-**Linux** — x86_64, glibc 2.39 или новее, X11 либо Wayland с XWayland, OpenGL, ALSA, встроенные FFmpeg 9.1 и FFprobe (для системных задайте NWB_SYSTEM_FFMPEG=1). [Команды установки для популярных дистрибутивов](packaging/linux/README_RU.txt).
-
-### Совместимость кодировщиков
-
-| Оборудование | Windows | Linux |
+| GPU | Windows | Linux |
 | --- | --- | --- |
 | NVIDIA | NVENC | NVENC |
-| Intel | Quick Sync Video (QSV) | QSV или VA-API |
-| AMD | AMF | VA-API или AMF |
+| Intel | QSV | QSV or VA-API |
+| AMD | AMF | VA-API or AMF |
 
-Для каждого доступного кодировщика программа проверяет H.265 и AV1 в режимах 8 и 10 бит. Конкретный набор зависит от модели GPU, драйвера и сборки FFmpeg. Проба на 720p не гарантирует работу на любом разрешении.
+**Encoder unavailable?** Open **Check hardware** in the codec menu. Check 8-bit and 10-bit results separately. Try H.265 if AV1 is unavailable. A successful 720p test does not guarantee every output size. On Linux, run `bash check-gpu.sh 2>&1 | tee gpu-report.txt` in the extracted folder. Failures for absent GPUs are expected. Include your GPU, driver, OS and relevant test lines in an [issue](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/issues).
 
-<details>
-<summary><strong>Что делать, если кодировщик недоступен?</strong></summary>
+## Documentation
 
-Откройте проверку оборудования в меню выбора кодека. Посмотрите результат для нужной глубины цвета. Если доступен H.265, но отсутствует AV1, для начала попробуйте H.265.
+[User guide](README_EN.md) · [Linux installation](packaging/linux/README_EN.txt) · [Build and packaging](packaging/BUILD_EN.txt)
 
-В Linux откройте терминал в распакованной папке и выполните
-
-```bash
-bash check-gpu.sh 2>&1 | tee gpu-report.txt
-```
-
-Скрипт проверит кодировщики на синтетических кадрах. Ошибки для отсутствующих видеокарт ожидаемы. Если нужный режим не проходит проверку, приложите к [сообщению об ошибке](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/issues) модель GPU, версию ОС, драйвера и соответствующие строки отчёта.
-
-</details>
-
-## Документация
-
-[Установка в Linux](packaging/linux/README_RU.txt) · [Сборка и упаковка релизов](packaging/BUILD_RU.txt)
+Russian copies are included as `README.ru.md`, `README_RU.md` and `packaging/linux/README_RU.txt`.

@@ -12,6 +12,7 @@ chmod +x "$out"/*.sh
   cd "$out"
   ./install.sh
   cd "$HOME/.local/opt/nwb-video"
+  test -s README_EN.txt && test -s README_RU.txt
   ./ffmpeg -version | grep 'ffmpeg version 9.1'
   ./ffmpeg -v error -f lavfi -i testsrc2 -frames:v 4 -c:v mpeg4 "$HOME/test.mkv"
   ./ffprobe -v error -show_streams "$HOME/test.mkv" | grep codec_name=mpeg4

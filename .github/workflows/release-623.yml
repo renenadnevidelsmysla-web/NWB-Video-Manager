@@ -6,33 +6,17 @@ on:
 permissions:
   contents: read
 jobs:
-  media:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y nasm clang libvpl-dev libva-dev libdrm-dev libass-dev libfreetype-dev libfontconfig-dev libharfbuzz-dev libfribidi-dev libdav1d-dev libxml2-dev liblzma-dev libbz2-dev meson ninja-build
-          bash packaging/ffmpeg-linux.sh
-          tar czf media.tgz runtime
-      - uses: actions/upload-artifact@v4
-        with:
-          name: linux-media
-          path: media.tgz
   windows:
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
       - shell: pwsh
         run: |
-          rustup toolchain install 1.95.0 --profile minimal
-          cargo +1.95.0 build --release --locked
-          if ($LASTEXITCODE) { exit 1 }
-          Invoke-WebRequest "https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/download/installer/NWB_VIDEO_Portable_x64.zip" -OutFile old.zip
-          if ((Get-FileHash old.zip).Hash -ne 'ee996e7fdd33c8542805f23e50206811d2f4678e33f25a3cb5088cc88c3b36ec') { throw 'Portable hash mismatch' }
+          Invoke-WebRequest "https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/download/v6.2.3/NWB_VIDEO_6_2_3_Portable_x64.zip" -OutFile old.zip
+          if ((Get-FileHash old.zip).Hash -ne '33d228166377b71c6d76f4bb6a0e7f689b1a6d42b70832548991697961d23ff8') { throw 'Portable hash mismatch' }
           Expand-Archive old.zip old
           $dir = (Get-ChildItem old -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
-          Copy-Item target/release/nwb-video.exe "$dir/nwb-video.exe" -Force
+          if (!(Test-Path "$dir/nwb-video.exe")) { throw "Missing application" }
           & "$dir/ffmpeg.exe" -version
           if ($LASTEXITCODE) { exit 1 }
           if (!(Get-Command makensis -ErrorAction SilentlyContinue)) {
@@ -47,35 +31,18 @@ jobs:
           path: |
             packaging/NWB_VIDEO_6_2_3_*.zip
             packaging/NWB_VIDEO_6_2_3_*.exe
-  app:
-    runs-on: ubuntu-24.04
-    steps:
-      - uses: actions/checkout@v4
-      - run: |
-          sudo apt-get update
-          sudo apt-get install -y libasound2-dev libwayland-dev libffi-dev ffmpeg fonts-dejavu-core
-          rustup toolchain install 1.95.0 --profile minimal
-          cargo +1.95.0 test --locked --features eframe/x11
-          cargo +1.95.0 build --release --locked --features eframe/x11
-      - uses: actions/upload-artifact@v4
-        with:
-          name: binary
-          path: target/release/nwb-video
   package:
-    needs: [app, media]
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          name: binary
-          path: target/release
-      - uses: actions/download-artifact@v4
-        with:
-          name: linux-media
       - run: |
-          tar xzf media.tgz
-          chmod +x target/release/nwb-video
+          file=NWB_VIDEO_6_2_3_Linux_x86_64.tar.gz
+          curl -fsSL --retry 3 "https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/download/v6.2.3/$file" -o old.tgz
+          echo "c7132e3abbb605f5a326894f752cdbadfe09f6866204a67e8f4c5f4c572d658f  old.tgz" | sha256sum -c -
+          mkdir -p old target/release
+          tar xzf old.tgz -C old --strip-components=1
+          mv old/runtime .
+          mv old/nwb-video target/release/
           bash packaging/package-linux.sh
       - uses: actions/upload-artifact@v4
         with:

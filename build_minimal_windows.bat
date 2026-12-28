@@ -40,7 +40,7 @@ copy /y "%BUNDLE%\bin\*.dll" "%STAGE%\" >nul || exit /b 1
 copy /y "%BUNDLE%\bin\fonts.conf" "%STAGE%\" >nul || exit /b 1
 xcopy "%BUNDLE%\licenses" "%STAGE%\licenses\" /E /I /Y /Q >nul || exit /b 1
 copy /y "scripts\LICENSE-VMAF.txt" "%STAGE%\LICENSE-VMAF.txt" >nul
-for %%F in (README_RU.md start_p_cores.bat) do (
+for %%F in (README_EN.md README_RU.md start_p_cores.bat) do (
   copy /y "%%F" "%STAGE%\" >nul || exit /b 1
 )
 ren "%STAGE%" "dist-minimal" || exit /b 1

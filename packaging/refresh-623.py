@@ -6,7 +6,7 @@ import os
 import subprocess
 
 tag = "v6.2.3"
-old = "eddccd9628bdc258a601b72f9cc0c40802fe785a"
+old = "69e47e309662dd04594ea6f719e00da04aaafef8"
 new = os.environ["GITHUB_SHA"]
 repo = os.environ["GITHUB_REPOSITORY"]
 
@@ -49,7 +49,6 @@ except Exception:
         for name in swapped:
             rename(assets[name], name)
     raise
-api(f"releases/{rid}", "PATCH", body=release["body"] +
-    "\n\nОбновление 6.2.3: при первом запуске выбран English. Ранее сохранённый язык не меняется. Файлы и SHA-256 обновлены.")
+api(f"releases/{rid}", "PATCH", body=Path("../packaging/notes-623.md").read_text())
 for a in assets.values():
     api(f"releases/assets/{a['id']}", "DELETE")

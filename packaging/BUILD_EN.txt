@@ -1,0 +1,44 @@
+NWB Video Manager 6.2.3 — Build and packaging
+
+Run commands from the repository root. Use Rust 1.95 and the checked-in lockfile.
+
+Linux x86_64
+Install GCC, pkg-config, ALSA, Wayland and libffi development files. On Ubuntu
+or Debian install build-essential pkg-config libasound2-dev libwayland-dev
+libffi-dev fonts-dejavu-core and ffmpeg for tests.
+
+    cargo build --locked --release --features eframe/x11
+    NWB_TEST_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf cargo test --locked --features eframe/x11 -- --include-ignored
+
+The release targets Ubuntu 24.04. Install the media job dependencies listed in
+packaging/build-623.yml. On a clean checkout run
+
+    bash packaging/ffmpeg-linux.sh
+    bash packaging/package-linux.sh
+
+The scripts build the media runtime, package the program and test installation
+and removal. For a system FFmpeg build, put target/release/nwb-video, the heart
+PNG from assets/icons and the contents of packaging/linux together. Include
+assets/fonts/*.txt in licenses. Build on a system with compatible glibc.
+
+Windows x64
+Install Rust with MSVC build tools. Use a short path without spaces. For a full
+media rebuild, install MSYS2 with UCRT64 and provide the baseline FFmpeg bundle
+under vendor/ffmpeg. Run build_ffmpeg_minimal.bat before building the program.
+If validation fails, run recheck_ffmpeg.bat candidate.XXXXXX using the actual
+name printed in the log. Supply the previous ffmpeg.exe path in quotes as the
+second argument if baseline component lists are missing.
+
+With a validated vendor/ffmpeg-minimal, run build_minimal_windows.bat compact.
+Alternatively, run cargo build --locked --release and replace nwb-video.exe in
+a clean copy of the complete matching Portable distribution. The release
+workflow uses the verified Windows media files from 6.2.1.
+
+Install NSIS 3 with makensis on PATH and Python 3.10 or later. Run
+
+    python packaging/windows.py dist-minimal
+
+The input directory must contain nwb-video.exe, ffmpeg.exe, ffprobe.exe, DLLs
+and licenses. Everything inside goes into the installer and ZIP. Exclude user
+settings, queues and media. Move the generated packaging/payload folder aside
+before repeating. Output files appear in packaging.

@@ -1,7 +1,7 @@
 ## NWB Video Manager 6.2.2
 
 * Windows x64 — установщик с выбором каталога и Portable. В обеих версиях сохранён комплект FFmpeg 8.0.4 из 6.2.1.
-* Linux x86_64 (бета, glibc 2.39+) — встроенные FFmpeg и FFprobe 9.1. Запускайте ./nwb-video или ./install.sh без sudo. Инструкция в README_RU.txt.
+* Linux x86_64 (бета, glibc 2.39+) — встроенные FFmpeg и FFprobe 9.1. Запускайте ./nwb-video или ./install.sh без sudo. Инструкция в README_EN.txt.
 * Для NVIDIA Pascal используется NVENC API 13.0 (ветка драйверов 580). Для AMD Polaris выбирайте H.265 VA-API 8 бит, необходим драйвер Mesa с поддержкой кодирования HEVC. Эти поколения не кодируют AV1.
 * Если встроенные инструменты не запускаются, программа ищет системную пару. Для принудительного выбора запустите NWB_SYSTEM_FFMPEG=1 ./nwb-video.
 * Диагностика Linux — ./check-gpu.sh 2>&1 | tee gpu-report.txt. Проверка на физических GTX 1050 Ti и RX 580 ещё нужна. Драйверы в архив не входят.

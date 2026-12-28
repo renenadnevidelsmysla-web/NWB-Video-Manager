@@ -14,7 +14,6 @@ NWB VIDEO 6.2.3 • Linux x86_64 • тестовая сборка
    Ubuntu 24.04 / Mint 22 / Debian 13
      sudo apt update
      sudo apt install ffmpeg libasound2t64 libwayland-client0 libgl1 libxkbcommon-x11-0 xwayland xdg-utils fontconfig
-     sudo apt install ffmpeg libasound2 libwayland-client0 libgl1 libxkbcommon-x11-0 xwayland xdg-utils fontconfig
    Fedora Workstation
      sudo dnf install ffmpeg-free alsa-lib libwayland-client libglvnd-glx libxkbcommon-x11 xorg-x11-server-Xwayland xdg-utils fontconfig
    Arch / EndeavourOS / Manjaro
