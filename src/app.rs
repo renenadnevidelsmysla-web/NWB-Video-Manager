@@ -187,6 +187,7 @@ impl NwbVideoApp {
             estimate_result: None,
         };
         if !cfg!(test){
+            app.hardware.experiments=app.settings.experimental;
             app.hardware.scan();
             app.monitor.history=crate::batch::Record::read(&app.config_dir);
             match crate::batch::load(&app.config_dir,&app.monitor.history){
@@ -410,7 +411,7 @@ impl NwbVideoApp {
     }
     fn incompatible_subs(&mut self) -> bool {
         if self.preset.copy_video && (self.preset.preview_enabled || (self.preset.intro_enabled && !self.preset.intro_path.is_empty()) || (self.preset.outro_enabled && !self.preset.outro_path.is_empty()) ||
-           !self.preset.watermarks.is_empty() || self.input_paths.iter().any(|path|self.edits.get(path).is_some_and(|e|!e.cuts.is_empty() || e.studio.fx!=Default::default()))){
+           !self.preset.watermarks.is_empty() || self.input_paths.iter().any(|path|self.edits.get(path).is_some_and(|e|e.studio.fx!=Default::default()))){
             self.edit_warning=true;
             return true;
         }
@@ -508,6 +509,9 @@ impl NwbVideoApp {
         if pending.is_empty() {
             self.status = crate::settings::text("Нет заданий, ожидающих обработки.").into();
             return;
+        }
+        if !self.settings.experimental && pending.iter().any(|t|!t.preset.copy_video && crate::hardware::experimental(&t.preset.codec)){
+            self.status=crate::settings::pick("Включите экспериментальные кодеки в настройках","Enable experimental codecs in Settings").into();return;
         }
         if pending.iter().any(|t|t.preset.hard_conflict()){self.copy_warning=true;return;}
         if self.auto.busy()||self.compare.busy()||pending.iter().any(|t|!t.preset.copy_video && !self.hardware.ok(&t.preset.codec,false)){self.status=crate::settings::text("Проверьте кодировщики заданий и дождитесь завершения пробы").into();return}
@@ -650,7 +654,7 @@ impl NwbVideoApp {
         }
         if self.estimate_request.is_some()
             || self.estimate_pending.as_ref().is_some_and(|(_, since)| since.elapsed() < std::time::Duration::from_millis(900)) { return; }
-        let ffmpeg = find_ffmpeg();
+        let ffmpeg = media::engine(&self.preset);
         let ffprobe = find_ffprobe(ffmpeg.as_deref());
         let (Some(ffmpeg), Some(ffprobe)) = (ffmpeg, ffprobe) else {
             self.estimate_result = Some((key, Err(crate::settings::text("Комплект FFmpeg не найден").into())));
@@ -748,7 +752,8 @@ impl NwbVideoApp {
                     }
                 }
                 if self.preset.copy_video {
-                    ui.label(crate::settings::pick("Видео копируется в MP4 без перекодирования. Для монтажа отключите копирование.","Copy the original video into MP4. Turn off copying to edit frames."));
+                    ui.checkbox(&mut self.preset.smart,"Smart Rendering");
+                    ui.label(crate::settings::pick("Вырезы в H.264 8 бит с постоянной частотой кадров. Без Smart Rendering нужны границы ключевых кадров. Со Smart Rendering перекодируются только неполные группы кадров. Для вырезов установите расширенный FFmpeg.","Cuts require 8-bit CFR H.264 and extended FFmpeg. Use keyframe boundaries or enable Smart Rendering to encode only partial groups of frames."));
                     ui.checkbox(&mut self.preset.copy_source_params,crate::settings::pick("Сохранить метаданные и главы","Keep metadata and chapters"));
                     if !self.preset.subtitles.soft && self.input_paths.iter().any(|p| self.tracks.contains_key(p)) {
                         ui.colored_label(crate::palette::warning(), Preset::copy_error());
@@ -812,6 +817,7 @@ impl NwbVideoApp {
                     let mut below=false;
                     ui.horizontal(|ui|{egui::ComboBox::from_id_salt("codec").selected_text(title).show_ui(ui,|ui|{
                         for c in crate::hardware::CODECS{
+                            if crate::hardware::experimental(c) && !self.settings.experimental{continue;}
                             ui.add_enabled_ui(self.depth.allows(&self.hardware,c),|ui|{ui.selectable_value(&mut self.preset.codec,c.into(),crate::hardware::label(c));});
                         }
                         if ui.button(crate::settings::text("Проверка оборудования")).clicked(){self.hardware.report=true;}
@@ -1343,7 +1349,7 @@ impl eframe::App for NwbVideoApp {
         self.compare.poll(self.input_paths.last());
         if self.hardware.poll() && !self.depth.allows(&self.hardware,&self.preset.codec){
             let family=self.preset.codec.split('_').next().unwrap_or("");
-            if let Some(c)=crate::hardware::CODECS.into_iter().filter(|c|self.depth.allows(&self.hardware,c)).max_by_key(|c|c.starts_with(family)){
+            if let Some(c)=crate::hardware::CODECS.into_iter().filter(|c|(!crate::hardware::experimental(c)||self.settings.experimental) && self.depth.allows(&self.hardware,c)).max_by_key(|c|c.starts_with(family)){
                 self.preset.codec=c.into();self.status=crate::local_format!("Выбран доступный кодировщик {}","{nwb_part0} {}",[nwb_part0="Available encoder selected:"],crate::hardware::label(c));
             }else{self.status=crate::settings::text("Нет доступных кодировщиков. В меню кодека откройте «Проверка оборудования».").into();}
         }
@@ -1430,6 +1436,11 @@ impl eframe::App for NwbVideoApp {
         }
         self.monitor.timer(&ctx);
         self.settings.show(&ctx,&self.config_dir);
+        if self.settings.download.refresh && !self.hardware.busy(){self.settings.download.refresh=false;self.hardware.experiments=self.settings.experimental;self.hardware.scan();}
+        if self.hardware.experiments!=self.settings.experimental && !self.hardware.busy(){
+            self.hardware.experiments=self.settings.experimental;self.hardware.scan();
+        }
+        if !self.settings.experimental && crate::hardware::experimental(&self.preset.codec){self.preset.codec="hevc_nvenc".into();}
         let toolbar_limit=ui.available_height()*0.32;
         egui::Panel::top("toolbar").show(ui, |ui| {
             let top=ui.max_rect().right_top()+Vec2::new(-38.,2.);
@@ -1502,8 +1513,7 @@ impl eframe::App for NwbVideoApp {
                         egui::ScrollArea::vertical().id_salt("edit_scroll").show(ui,|ui|editor.ui(ui,&mut self.player,&path));
                         let changed=before!=(editor.cuts.clone(),editor.studio.fx.clone());
                         let split=std::mem::take(&mut editor.studio.split);
-                        if split && self.preset.copy_video {self.edit_warning=true;}
-                        else if split {
+                        if split {
                             let split_fx=editor.studio.fx.clone();let split_cuts=editor.cuts.clone();
                             let dur=self.player.cursor().1;
                             let mut bounds=vec![0.];bounds.extend_from_slice(&editor.studio.marks);bounds.push(dur);
@@ -1516,7 +1526,7 @@ impl eframe::App for NwbVideoApp {
                                 p.cuts=crate::edit::merged(cuts);
                                 if crate::edit::retained(&p.cuts,dur,self.player.source_fps.max(1.)).is_empty(){continue}
                                 p.fx=split_fx.clone();self.attach_tracks(&path,&mut p);p.audio_plan=self.audio.get(&path).and_then(|a|a.snapshot());p.delete_source_after=false;p.mass_compression=false;
-                                p.suffix.push_str(&format!("_part{:02}",i+1));p.name.push_str(&crate::local_format!(" · часть {}"," {nwb_part0} {}",[nwb_part0="· part"],i+1));
+                                p.prepare_copy();p.suffix.push_str(&format!("_part{:02}",i+1));p.name.push_str(&crate::local_format!(" · часть {}"," {nwb_part0} {}",[nwb_part0="· part"],i+1));
                                 crate::batch::apply_tree(&mut p,&path,self.roots.get(&path));self.monitor.countdown=None;self.dirty=true;self.queue.push(QueueTask::new(path.clone(),p));added+=1;
                             }
                             self.status=crate::local_format!("В очередь добавлено частей: {added}","{nwb_part0} {added}",[nwb_part0="Parts added to queue:"]);
@@ -1878,7 +1888,7 @@ fn edit_copy_guard_and_frame_per_source(){
     app.preset=Preset{copy_video:true,..Default::default()};
     app.edits.entry(a.clone()).or_default().cuts.push((1.,2.));
     app.begin_queue_batch();
-    assert!(app.edit_warning && app.queue.is_empty());
+    assert!(!app.edit_warning && app.queue[0].preset.cuts==[(1.,2.)]);app.queue.clear();
     app.preset.preview_enabled=true;
     app.frames.insert(a.clone(),19);
     app.frames.insert(b.clone(),2);

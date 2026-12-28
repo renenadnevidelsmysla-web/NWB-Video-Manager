@@ -1,5 +1,5 @@
 use crate::media::{
-    build_output_path, copy_file_dates, encoder_available, estimate_output_size, find_ffmpeg,
+    build_output_path, copy_file_dates, encoder_available, estimate_output_size,
     find_ffprobe, run_encode, size_text,
 };
 use crate::{batch::Record, models::QueueTask};
@@ -38,8 +38,7 @@ pub fn start_worker(
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_thread = Arc::clone(&cancel);
     let join = thread::spawn(move || {
-        let ffmpeg = find_ffmpeg();
-        let ffprobe = find_ffprobe(ffmpeg.as_deref());
+
         let mut completed: std::collections::HashMap<_, _> = Record::read(&dir)
             .into_iter()
             .filter(|r| r.output.is_some())
@@ -47,6 +46,8 @@ pub fn start_worker(
             .collect();
         for mut task in tasks {
             task.preset.prepare_copy();
+            let ffmpeg=crate::media::engine(&task.preset);
+            let ffprobe=find_ffprobe(ffmpeg.as_deref());
             if cancel_thread.load(Ordering::Relaxed) {
                 break;
             }

@@ -20,6 +20,8 @@ pub struct Settings {
     #[serde(skip)]
     av1_started: Option<std::time::Instant>,
     pub reduce_motion: bool,
+    pub experimental:bool,
+    #[serde(skip)] pub download:crate::extended::Download,
     theme:crate::palette::Theme,
 
     #[serde(skip)]
@@ -87,7 +89,7 @@ impl Settings {
                 }
     }
     pub fn show(&mut self, ctx: &egui::Context, dir: &Path) {
-        let old = (self.language.clone(),self.reduce_motion,self.theme);
+        let old = (self.language.clone(),self.reduce_motion,self.theme,self.experimental);
         let mut visible = self.open;
         egui::Window::new(pick("Настройки", "Settings"))
             .id(egui::Id::unique("prefs_window"))
@@ -102,6 +104,7 @@ impl Settings {
                 crate::language::chooser(ui,&mut self.language);
                 self.en=self.language=="en";
                 self.theme.chooser(ui);
+                ui.checkbox(&mut self.experimental,pick("Экспериментальные кодеки","Experimental codecs"));
                 ui.checkbox(&mut self.reduce_motion, pick("Отключить анимации интерфейса","Reduce interface motion"));
                 ui.separator();
                 if ui
@@ -110,6 +113,7 @@ impl Settings {
                 {
                     self.help = true;
                 }
+                self.download.ui(ui);
                 if self.error {
                     ui.label(pick(
                         "Не удалось сохранить настройки",
@@ -118,7 +122,7 @@ impl Settings {
                 }
             });
         self.open = visible;
-        if old != (self.language.clone(),self.reduce_motion,self.theme) {
+        if old != (self.language.clone(),self.reduce_motion,self.theme,self.experimental) {
             self.apply(ctx);
             self.error = self.save(dir).is_err();
         }

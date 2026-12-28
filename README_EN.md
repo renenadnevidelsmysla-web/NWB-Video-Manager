@@ -1,4 +1,4 @@
-# NWB Video Manager 6.3.1 — User guide
+# NWB Video Manager 6.4.0 — User guide
 
 ## Installation and first launch
 
@@ -20,7 +20,7 @@ The first time you select AV1, read the compatibility warning. After five second
 
 Enable **Copy video** before queuing the job. Add a voice-over and choose audio tracks under **Audio**. For selectable text, use **Soft subtitles · MP4**. The resulting MP4 retains the main video stream and compatible text subtitles. External and processed audio is encoded to AAC.
 
-Clear **Copy video** to cut or change frames, burn in subtitles, add intros, outros or watermarks, or compress the video. Size-based batch compression and source deletion do not apply in copy mode.
+Clear **Copy video** to apply video effects, burn in subtitles, add intros, outros or watermarks, or compress the video. Size-based batch compression and source deletion do not apply in copy mode.
 
 ## Quality and comparison
 
@@ -94,6 +94,14 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v6.3.1/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v6.4.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
+
+## Smart Rendering and experimental codecs
+
+In Settings click **↓ FFmpeg** to download the optional GPL build from FFmpeg-Builds on GitHub (199 MiB Windows, 63 MiB Linux). NWB checks SHA-256 before extraction and stores the tools under VideoForge in your user configuration directory. The standard H.265/AV1 tools stay in place. Requires curl and tar, plus certutil on Windows or sha256sum on Linux.
+
+- Enable **Experimental codecs** for hardware H.264 and CPU x264, VP9 (libvpx), H.266 (VVenC). Only working encoders can be selected. VVC playback support varies.
+- Use **Copy video** for cuts at keyframes. Enable **Smart Rendering** under it for other cuts. Only partial GOPs are encoded with x264. Complete GOPs are copied. The application decodes the result to check splices before saving. Audio is re-encoded for cuts.
+- This first implementation supports unrotated H.264 CFR 8-bit 4:2:0 without embedded subtitles. External soft subtitles can be retimed. For other sources, transitions, effects or failed timing checks, disable Copy video and use full encoding. A short selection may contain no complete GOP.

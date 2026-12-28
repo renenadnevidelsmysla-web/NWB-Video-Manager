@@ -6,23 +6,26 @@ use std::sync::{
 };
 use std::time::Duration;
 #[cfg(target_os="linux")]
-pub const CODECS: [&str; 8] = ["hevc_nvenc","av1_nvenc","hevc_qsv","av1_qsv","hevc_amf","av1_amf","hevc_vaapi","av1_vaapi"];
+pub const CODECS: [&str; 15] = ["hevc_nvenc","av1_nvenc","hevc_qsv","av1_qsv","hevc_amf","av1_amf","hevc_vaapi","av1_vaapi","h264_vaapi","h264_nvenc","h264_qsv","h264_amf","libx264","libvpx-vp9","libvvenc"];
 pub fn va_device()->String {
     std::env::var("NWB_VAAPI_DEVICE").ok().filter(|v|!v.is_empty()).unwrap_or_else(||"/dev/dri/renderD128".into())
 }
 #[cfg(not(target_os="linux"))]
-pub const CODECS: [&str; 6] = [
+pub const CODECS: [&str; 12] = [
     "hevc_nvenc",
     "av1_nvenc",
     "hevc_qsv",
     "av1_qsv",
     "hevc_amf",
-    "av1_amf",
+    "av1_amf","h264_nvenc","h264_qsv","h264_amf","libx264","libvpx-vp9","libvvenc",
 ];
+pub fn cpu(c:&str)->bool{matches!(c,"libx264"|"libvpx-vp9"|"libvvenc")}
+pub fn experimental(c:&str)->bool{cpu(c)||c.starts_with("h264_")}
 pub fn label(c: &str) -> String {
+    if cpu(c){return match c{"libx264"=>"H.264 · x264 CPU","libvpx-vp9"=>"VP9 · libvpx CPU",_=>"H.266 / VVC · VVenC CPU"}.into()}
     format!(
         "{} · {}",
-        if c.starts_with("av1") { "AV1" } else { "H.265" },
+        if c.starts_with("h264"){ "H.264" } else if c.starts_with("av1") { "AV1" } else { "H.265" },
         if c.ends_with("vaapi") { "VA-API" } else if c.ends_with("qsv") {
             "Intel QSV"
         } else if c.ends_with("amf") {
@@ -44,8 +47,9 @@ pub fn options(p: &Preset, fmt: &str) -> Vec<String> {
         "-pix_fmt:v:0".into(),
         fmt.into(),
     ];
-    #[cfg(test)]
-    if c=="libx264"{a.extend(["-crf".into(),q.to_string(),"-preset".into(),"veryfast".into()]);return a;}
+    if c=="libvvenc"{a.extend(["-qp:v:0".into(),q.to_string(),"-preset:v:0".into(),((n-1)*4/6).to_string()]);return a;}
+    if c=="libvpx-vp9"{a.extend(["-crf:v:0".into(),q.to_string(),"-b:v:0".into(),"0".into(),"-row-mt".into(),"1".into(),"-cpu-used".into(),(7-n).to_string()]);return a;}
+    if c=="libx264"{a.extend(["-crf".into(),q.to_string(),"-preset".into(),["ultrafast","superfast","veryfast","faster","fast","medium","slow"][n-1].into()]);return a;}
     if c.ends_with("_vaapi") {
         a[3]="vaapi".into();
         a.extend(["-rc_mode:v:0".into(),"CQP".into(),if c=="av1_vaapi"{"-global_quality:v:0"}else{"-qp:v:0"}.into(),if c=="av1_vaapi"{(q as u16*5).to_string()}else{q.to_string()}]);
@@ -101,6 +105,7 @@ pub struct Hardware {
     checks: Checks,
     stop: Arc<AtomicBool>,
     pub report: bool,
+    pub experiments:bool,
 }
 impl Drop for Hardware {
     fn drop(&mut self) {
@@ -139,6 +144,7 @@ impl Hardware {
         self.checks.clear();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
+        let experiments=self.experiments || cfg!(test);
         let stop = self.stop.clone();
         std::thread::spawn(move || {
             let exe = find_ffmpeg();
@@ -157,19 +163,21 @@ impl Hardware {
                 .iter()
                 .map(|&c| {
                     [false, true].map(|ten| {
-                        let Some(exe) = &exe else {
+                        if experimental(c) && !experiments{return "Disabled".into();}
+                        let alt=if experimental(c){engine(&Preset{codec:c.into(),..Default::default()})}else{None};
+                        let Some(exe) = alt.as_ref().or(exe.as_ref()) else {
                             return crate::settings::text("Комплект FFmpeg не найден").into();
                         };
                         if stop.load(Ordering::Relaxed) {
                             return "Остановлено".into();
                         }
-                        if list
+                        if !experimental(c) && list
                             .as_ref()
                             .is_some_and(|names| !names.split_whitespace().any(|name| name == c))
                         {
                             return crate::settings::text("Нет в сборке FFmpeg").into();
                         }
-                        let fmt = if ten {
+                        let fmt = if c=="libvvenc" || (ten && cpu(c)) {"yuv420p10le"}else if cpu(c){"yuv420p"}else if ten {
                             "p010le"
                         } else if c.ends_with("nvenc") {
                             "yuv420p"
@@ -190,7 +198,7 @@ impl Hardware {
                             "-f",
                             "lavfi",
                             "-i",
-                            &format!("testsrc2=size=1280x720:rate=30,format={fmt}{}",if c.ends_with("_vaapi"){",hwupload"}else{""}),
+                            &format!("testsrc2=size={}:rate=30,format={fmt}{}",if cpu(c){"320x180"}else{"1280x720"},if c.ends_with("_vaapi"){",hwupload"}else{""}),
                             "-frames:v",
                             "4",
                             "-an",
@@ -261,6 +269,7 @@ impl Hardware {
                 ui.label(crate::settings::text("10 бит"));
                 ui.end_row();
                 for (c, row) in CODECS.iter().zip(&self.checks) {
+                    if experimental(c) && !self.experiments{continue;}
                     ui.label(label(c));
                     for msg in row {
                         if msg.is_empty() {
@@ -348,7 +357,7 @@ impl Depth {
             let (tx, rx) = mpsc::channel();
             self.rx = Some(rx);
             let list = self.paths.clone();
-            let stop = self.stop.clone();
+        let stop = self.stop.clone();
             std::thread::spawn(move || {
                 let Some(probe) = find_ffprobe(find_ffmpeg().as_deref()) else {
                     return;

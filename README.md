@@ -2,7 +2,7 @@
 <img src="assets/icons/heart.png" width="92" height="92" alt="">
 <h1>NWB Video Manager</h1>
 <p><strong>GPU-accelerated video compression, editing, audio tracks, and subtitles</strong></p>
-<p>6.3.1 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (beta) &nbsp; · &nbsp; Rust + FFmpeg</p>
+<p>6.4.0 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (beta) &nbsp; · &nbsp; Rust + FFmpeg</p>
 <p>
 <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases"><strong>Download the application</strong></a>
 &nbsp; · &nbsp; <a href="#start">Quick Start</a>
@@ -37,7 +37,7 @@ English is selected on first launch. Use the gear menu to switch languages. Your
 
 ## System Requirements
 
-Compression requires a **hardware-based H.265 or AV1 encoder**, which may be integrated into the processor or located on a discrete graphics card. Support for *playing back* a codec does not guarantee the ability to *encode* (record) using it. Software-based encoding (using the CPU) is not supported and is not planned.
+Standard encoding uses H.265 or AV1 hardware. Experimental CPU encoders are also available.
 
 | Component | Minimum | Recommended |
 | --- | --- | --- |
@@ -68,3 +68,11 @@ The script will test encoders using synthetic frames. Errors related to missing 
 ## Documentation
 
 [User guide](README_EN.md) · [Installation on Linux](packaging/linux/README_EN.txt) · [Building and Packaging Releases](packaging/BUILD_EN.txt)
+
+## Smart Rendering and experimental codecs
+
+In Settings click **↓ FFmpeg** to download the optional GPL build from FFmpeg-Builds on GitHub (199 MiB Windows, 63 MiB Linux). NWB checks SHA-256 before extraction and stores the tools under VideoForge in your user configuration directory. The standard H.265/AV1 tools stay in place. Requires curl and tar, plus certutil on Windows or sha256sum on Linux.
+
+- Enable **Experimental codecs** for hardware H.264 and CPU x264, VP9 (libvpx), H.266 (VVenC). Only working encoders can be selected. VVC playback support varies.
+- Use **Copy video** for cuts at keyframes. Enable **Smart Rendering** under it for other cuts. Only partial GOPs are encoded with x264. Complete GOPs are copied. The application decodes the result to check splices before saving. Audio is re-encoded for cuts.
+- This first implementation supports unrotated H.264 CFR 8-bit 4:2:0 without embedded subtitles. External soft subtitles can be retimed. For other sources, transitions, effects or failed timing checks, disable Copy video and use full encoding. A short selection may contain no complete GOP.

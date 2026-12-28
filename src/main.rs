@@ -21,6 +21,8 @@ mod softsubs;
 mod captions;
 mod edit;
 mod media;
+mod smart;
+mod extended;
 mod models;
 mod worker;
 mod performance;

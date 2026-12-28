@@ -195,6 +195,14 @@ pub fn find_ffmpeg() -> Option<PathBuf> {
     })
 }
 
+pub fn engine(p:&Preset)->Option<PathBuf>{
+    if (p.copy_video && !p.cuts.is_empty()) || (!p.copy_video && crate::hardware::experimental(&p.codec)){
+        let exe=crate::extended::dir().unwrap_or_else(||app_resource_dir().join("experimental")).join(if cfg!(windows){"ffmpeg.exe"}else{"ffmpeg"});
+        if exe.is_file() && find_ffprobe(Some(&exe)).is_some(){return Some(exe)}
+    }
+    find_ffmpeg()
+}
+
 pub fn find_ffprobe(ffmpeg: Option<&Path>) -> Option<PathBuf> {
     ffmpeg.map(|p| p.with_file_name(if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" }))
         .filter(|p| p.is_file())
@@ -585,13 +593,15 @@ fn build_timeline_command(
     cancel: Option<&AtomicBool>,
 ) -> Result<(Vec<String>, f64)> {
     if preset.hard_conflict() { bail!("{}", Preset::copy_error()); }
-    if preset.copy_video && (timeline.has_extras() || !preset.cuts.is_empty() || preset.fx != Default::default() || !preset.watermarks.is_empty()) {
+    if preset.copy_video && (timeline.has_extras() || preset.fx != Default::default() || !preset.watermarks.is_empty()) {
         bail!("{}",crate::settings::pick("Для монтажа снимите галочку «Копировать видео».","Uncheck Copy video to edit frames."));
     }
     let main_info = &timeline.main;
     let (width, height, fps) = selected_output_params(preset, main_info);
     let fps = (fps * 1_000_000.0).round() / 1_000_000.0;
-    let output_pix_fmt = if preset.copy_source_params && (main_info.pix_fmt.contains("10") || main_info.pix_fmt.contains("p010")) { "p010le" } else if preset.codec.ends_with("_amf") || preset.codec.ends_with("_qsv") || preset.codec.ends_with("_vaapi") {"nv12"} else { "yuv420p" };
+    let splice=preset.copy_video && !preset.cuts.is_empty();
+    let ten=preset.copy_source_params && (main_info.pix_fmt.contains("10")||main_info.pix_fmt.contains("p010"));
+    let output_pix_fmt = if preset.codec=="libvvenc" || (crate::hardware::cpu(&preset.codec) && ten) {"yuv420p10le"} else if preset.copy_source_params && (main_info.pix_fmt.contains("10") || main_info.pix_fmt.contains("p010")) { "p010le" } else if preset.codec.ends_with("_amf") || preset.codec.ends_with("_qsv") || preset.codec.ends_with("_vaapi") {"nv12"} else { "yuv420p" };
     let include = |name: &str| sample.is_none_or(|s| s.clip == name);
     let preview_path = if timeline.preview_duration > 0.0 && include("preview") {
         let path = temp_dir.join("preview_selected.png");
@@ -651,6 +661,11 @@ fn build_timeline_command(
             clip_inputs.push(ClipInput{origin:start,name:name.into(),index:input_index,info:segment});
             input_index+=1;
         }
+    }
+    let splice_index=input_index;
+    if splice {
+        args.extend(["-f".into(),"concat".into(),"-safe".into(),"1".into(),"-i".into(),temp_dir.join("join.ffconcat").to_string_lossy().into_owned()]);
+        input_index+=1;
     }
     let soft = preset.track.is_some() && preset.subtitles.soft && sample.is_none();
     let cover_index = if let Some(preview) = preview_path.as_ref() {
@@ -724,7 +739,7 @@ fn build_timeline_command(
     }
     let map_video = |args: &mut Vec<String>, filters: &[String]| {
         if !filters.is_empty() {args.extend(["-filter_complex".into(), filters.join(";")]);}
-        args.extend(["-map".into(), if preset.copy_video {"0:V:0".into()} else {"[vout]".into()}]);
+        args.extend(["-map".into(), if splice {format!("{splice_index}:V:0")} else if preset.copy_video {"0:V:0".into()} else {"[vout]".into()}]);
     };
     let plan=preset.audio_plan.as_deref();
     let selected:Vec<_>=plan.unwrap_or_default().iter().map(|r|r.info.clone()).collect();
@@ -752,7 +767,7 @@ fn build_timeline_command(
         let track_count = main_audio_count.max(1);
         let mut mapped_audio_labels = Vec::new();
         for track_i in 0..track_count {
-            if preset.copy_video && !mix && !needs_volume && preset.audio_mode=="copy"
+            if preset.copy_video && !splice && !mix && !needs_volume && preset.audio_mode=="copy"
                 && let Some(row)=plan.and_then(|rows|rows.get(track_i)) && row.copyable() && MP4_AUDIO_COPY_CODECS.contains(&row.info.codec_name.as_str()) {
                 mapped_audio_labels.push(format!("0:a:{}",row.number));
                 audio_codec_args.extend([format!("-c:a:{track_i}"),"copy".into()]);
@@ -841,6 +856,7 @@ fn build_timeline_command(
 
     if preset.copy_video {
         args.extend(["-c:v".into(),"copy".into()]);
+        if splice {args.extend(["-tag:v".into(),"avc3".into()]);}
     } else {
     args.extend(crate::hardware::options(preset,output_pix_fmt));
     args.extend(["-r:v:0".into(),format!("{fps}")]);
@@ -882,7 +898,7 @@ fn build_timeline_command(
             format!("-metadata:s:s:{i}"),format!("handler_name={name}"),
             format!("-disposition:s:{i}"),if i==0{"default".into()}else{"0".into()}]);
     }
-    if preset.copy_video {args.extend(["-map".into(),"0:s?".into()]);}
+    if preset.copy_video && !splice {args.extend(["-map".into(),"0:s?".into()]);}
     args.extend(["-c:s".into(),"mov_text".into(),"-movflags".into(),"+faststart".into(),"-f".into(),"mp4".into()]);
     args.push(output_path.to_string_lossy().into_owned());
     Ok((args, sample.map_or(full_duration, |s| s.length)))
@@ -962,8 +978,14 @@ pub fn run_encode(
     let timeline = Timeline::new(source, preset, ffprobe, Some(cancel))?;
     let (args, total_duration) = build_timeline_command(ffmpeg, source, preset, output, temp_dir.path(), &timeline, None, Some(cancel))?;
     if preset.copy_source_params && !timeline.main.chapters.is_empty() && timeline.edited(preset){chapters_omitted();}
+    let expected=if preset.copy_video && !preset.cuts.is_empty(){
+        let subs=output_interruptible(hidden_command(ffprobe).args(["-v","error","-select_streams","s","-show_entries","stream=index","-of","csv=p=0"]).arg(source),Some(cancel))?;
+        if !subs.status.success() || !subs.stdout.is_empty(){bail!("Embedded subtitles require full encoding and re-import before cutting.");}
+        Some(crate::smart::render(ffmpeg,ffprobe,source,&timeline.main,&timeline.kept,temp_dir.path(),cancel,preset.smart)?)
+    }else{None};
     let expect_subs=args.iter().filter(|a|a.starts_with("-disposition:s:")).count();
     run_encode_graph(ffmpeg, ffprobe, &timeline, preset, args, total_duration, output, cancel, &mut progress, true)?;
+    if let Some(n)=expected{crate::smart::verify(ffmpeg,ffprobe,output,n,timeline.main.fps,cancel)?;}
     if expect_subs>0 {
         let check=output_interruptible(hidden_command(ffprobe).args(["-v","error","-select_streams","s","-show_entries","stream=codec_name","-of","csv=p=0"]).arg(output),Some(cancel))?;
         if !check.status.success() || String::from_utf8_lossy(&check.stdout).lines().filter(|s|s.trim()=="mov_text").count()<expect_subs {
@@ -1790,7 +1812,7 @@ Dialogue: 1,0:00:00.50,0:00:09.00,Default,,0,0,0,,{\pos(90,160)\b1}Привет,
 }
 
 pub fn compare_clip(source:&Path,p:&Preset,start:f64,length:f64,path:&Path,cancel:&AtomicBool)->Result<(crate::player::Reference,u64,f64)>{
- let exe=find_ffmpeg().context(crate::settings::text("Нет FFmpeg"))?;
+ let exe=engine(p).context(crate::settings::text("Нет FFmpeg"))?;
  let probe=find_ffprobe(Some(&exe)).context(crate::settings::text("Нет ffprobe"))?;
  let timeline=Timeline::new(source,p,&probe,Some(cancel))?;
  let info=&timeline.main;

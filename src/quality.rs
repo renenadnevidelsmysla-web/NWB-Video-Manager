@@ -159,7 +159,7 @@ fn search(
     tx: &mpsc::Sender<Event>,
     stop: &AtomicBool,
 ) -> Result<Vec<Row>> {
-    let exe = media::find_ffmpeg().context(crate::settings::text("Нет FFmpeg"))?;
+    let exe = media::engine(&original).context(crate::settings::text("Нет FFmpeg"))?;
     let probe = media::find_ffprobe(Some(&exe)).context(crate::settings::text("Нет ffprobe"))?;
     let info = media::probe_media_interruptible(&path, &probe, Some(stop))?;
     let (w, h, fps) = media::selected_output_params(&original, &info);
