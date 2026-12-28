@@ -777,10 +777,15 @@ fn build_timeline_command(
                             idx=next_input;next_input+=1;
                             args.extend(["-ss".into(),format!("{seek:.9}"),"-t".into(),format!("{:.9}",dur*preset.fx.speed),"-vn".into(),"-i".into(),r.file.as_deref().unwrap_or(source).to_string_lossy().into_owned()]);
                         }
-                        if lag>0{fx=format!("adelay={lag}:all=1,");}
+                        // FFmpeg 9.1 may stall when atempo consumes leading silence
+                        // from adelay. Delay in output time, after adjusting tempo.
+                        if lag>0{
+                            let ms=(lag as f64/preset.fx.speed).round() as i64;
+                            fx=format!("adelay={ms}:all=1,");
+                        }
                     }
                     let audio=prep_audio(&format!("[{idx}:a:{ai}]"), &seg, dur, channels, sample_rate, &layout);
-                    if preset.fx.speed!=1.{fx+=&format!("atempo={},",preset.fx.speed);}
+                    if preset.fx.speed!=1.{fx=format!("atempo={},{fx}",preset.fx.speed);}
                     filter_parts.push(audio.replacen("asetpts=PTS-STARTPTS,",&format!("asetpts=PTS-STARTPTS,{fx}"),1));
                 } else if clip.name=="join" && track_i<clip.info.audio_streams.len(){
                     filter_parts.push(prep_audio(&format!("[{}:a:{track_i}]",clip.index),&seg,dur,channels,sample_rate,&layout));

@@ -85,7 +85,8 @@ fn audio_command(cmd:&mut Command, path:&std::path::Path, tracks:&[crate::audio:
         for (i,t) in tracks.iter().enumerate(){
             let (seek,delay)=t.timing(start);
             cmd.args(["-ss",&format!("{seek:.9}"),"-vn","-i"]).arg(t.file.as_deref().unwrap_or(path));
-            graph.push(format!("[{i}:a:{}]{}aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo{tempo}[p{i}]",t.number,t.filters(delay)));
+            let lag=if delay>0{format!(",adelay={}:all=1",(delay as f64/speed).round() as i64)}else{String::new()};
+            graph.push(format!("[{i}:a:{}]{}aresample=48000:async=1:first_pts=0,aformat=sample_fmts=fltp:channel_layouts=stereo{tempo}{lag}[p{i}]",t.number,t.filters(0)));
             pads+=&format!("[p{i}]");
         }
         let output=if tracks.len()>1{
