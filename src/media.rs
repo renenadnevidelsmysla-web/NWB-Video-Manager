@@ -92,6 +92,7 @@ pub struct AudioStream {
 
 #[derive(Clone, Debug, Default)]
 pub struct MediaInfo {
+    pub chapters: Vec<(f64,String)>,
     pub video_codec:String, pub video_bps:u64,
     pub duration: f64,
     pub video_duration: f64,
@@ -271,7 +272,7 @@ pub(crate) fn probe_media_interruptible(path: &Path, ffprobe: &Path, cancel: Opt
         .args([
             "-v", "error",
             "-show_entries",
-            "format=duration,bit_rate:stream=duration,index,codec_type,codec_name,channels,channel_layout,sample_rate,bit_rate,width,height,avg_frame_rate,r_frame_rate,pix_fmt,color_range,color_space,color_transfer,color_primaries,chroma_location,profile,bits_per_raw_sample,sample_aspect_ratio:stream_tags=language,title,handler_name,rotate,DURATION,BPS,BPS-eng:stream_side_data=rotation:stream_disposition=attached_pic",
+            "chapter=start_time,end_time:chapter_tags=title:format=duration,bit_rate:stream=duration,index,codec_type,codec_name,channels,channel_layout,sample_rate,bit_rate,width,height,avg_frame_rate,r_frame_rate,pix_fmt,color_range,color_space,color_transfer,color_primaries,chroma_location,profile,bits_per_raw_sample,sample_aspect_ratio:stream_tags=language,title,handler_name,rotate,DURATION,BPS,BPS-eng:stream_side_data=rotation:stream_disposition=attached_pic",
             "-of", "json",
         ])
         .arg(path), cancel)
@@ -316,7 +317,11 @@ pub(crate) fn probe_media_interruptible(path: &Path, ffprobe: &Path, cancel: Opt
         bail!("{}",crate::local_format!("Не удалось определить длительность видео: {}","{nwb_part0} {}",[nwb_part0="Unknown video duration:"], path.display()));
     }
     let (rotation, legacy_rotation) = stream_rotation(video);
-    Ok(MediaInfo {
+    let chapters=data["chapters"].as_array().into_iter().flatten().filter_map(|ch|{
+        let start=ch["start_time"].as_str()?.parse::<f64>().ok()?;
+        (start.is_finite() && start>=0.).then(||(start,json_string(ch["tags"].get("title"))))
+    }).collect();
+    Ok(MediaInfo { chapters,
         video_codec:json_string(video.get("codec_name")),video_bps:json_u64(video.get("bit_rate"),json_u64(video["tags"].get("BPS").or_else(||video["tags"].get("BPS-eng")),0)),
         duration, video_duration, width, height, fps,
         audio_streams,
@@ -438,7 +443,7 @@ pub fn build_output_path(source: &Path, preset: &Preset) -> Result<PathBuf> {
     let stem = source.file_stem().and_then(OsStr::to_str).unwrap_or("video");
     let name = format!("{}{}{}", preset.prefix, stem, preset.suffix);
     let original = source.canonicalize().unwrap_or_else(|_| source.to_path_buf());
-    let ext = if preset.copy_video || preset.track.is_some() && preset.subtitles.soft { "mkv" } else { "mp4" };
+    let ext = "mp4";
     let mut candidate = target_dir.join(format!("{name}.{ext}"));
     let mut index = 1u32;
     while candidate.exists() || candidate.canonicalize().ok().as_ref() == Some(&original) {
@@ -520,6 +525,9 @@ impl Timeline {
             + intro.as_ref().map_or(0.0, |(_, i)| i.duration)
             + outro.as_ref().map_or(0.0, |(_, i)| i.duration);
         Ok(Self { joins,kept,main_length,main, intro, outro, preview_duration, full_duration })
+    }
+    fn edited(&self,p:&Preset)->bool {
+        self.has_extras() || !p.cuts.is_empty() || p.fx!=Default::default()
     }
     fn has_extras(&self) -> bool {
         !self.joins.is_empty() || self.preview_duration > 0.0 || self.intro.is_some() || self.outro.is_some()
@@ -645,22 +653,24 @@ fn build_timeline_command(
         }
     }
     let soft = preset.track.is_some() && preset.subtitles.soft && sample.is_none();
-    let cover_index = if let Some(preview) = preview_path.as_ref().filter(|_| !soft) {
+    let cover_index = if let Some(preview) = preview_path.as_ref() {
         args.push("-i".into()); args.push(preview.to_string_lossy().to_string());
         let value = input_index; input_index += 1; Some(value)
     } else { None };
     let frame_time = |seconds:f64| if preset.copy_video {seconds} else {(seconds*fps).round()/fps};
     let main_span = frame_time(main_info.video_duration).min(main_info.video_duration);
-    let mut map_subs=false;
-    if soft && let Some(track) = &preset.track {
+    let mut map_subs=Vec::new();
+    for (i,track) in preset.imports().enumerate().filter(|_|soft) {
+        let dir=temp_dir.join(format!("subs{i}"));
+        fs::create_dir_all(&dir)?;
         let delay = preview_duration + timeline.intro.as_ref().map_or(0.,|(_,i)|frame_time(i.video_duration));
         let adjusted=if preset.cuts.is_empty()&&preset.fx.speed==1.{None}else{Some(if preset.fx.speed==1.{track.edited(&timeline.kept)?}else{track.tempo(&timeline.kept,preset.fx.speed)?})};
         let track=adjusted.as_ref().unwrap_or(track);
         if track.count>0{
             let span=if adjusted.is_some(){timeline.main_length}else{main_span};
-            let path=track.write(temp_dir,span,&preset.subtitles)?;
+            let path=track.write(&dir,span,&preset.subtitles)?;
             args.extend(["-itsoffset".into(),format!("{delay:.9}"),"-i".into(),path.to_string_lossy().into_owned()]);
-            map_subs=true;
+            map_subs.push(track.name.clone());
         }
     }
 
@@ -678,10 +688,15 @@ fn build_timeline_command(
             fit_dimensions(&clip.info, width, height)
         };
         let mut rotation_filter = clip.info.legacy_rotation_filter();if clip.name=="main"{rotation_filter.push_str(&preset.fx.filters(main_info));}
-        let subs = if clip.name=="main" && !preset.subtitles.soft && let Some(track)=&preset.track {
-            let start=clip.origin;
-            format!(",{}",track.filter(temp_dir,&preset.subtitles,main_span,start)?)
-        } else {String::new()};
+        let mut subs=String::new();
+        if clip.name=="main" && !preset.subtitles.soft {
+            for (i,track) in preset.imports().enumerate(){
+                let dir=temp_dir.join(format!("subs{i}"));
+                fs::create_dir_all(&dir)?;
+                subs.push(',');
+                subs.push_str(&track.filter(&dir,&preset.subtitles,main_span,clip.origin)?);
+            }
+        }
         let timing=if clip.name=="main"&&preset.fx.speed!=1.{format!(",setpts=(PTS-STARTPTS)/{},fps={fps}",preset.fx.speed)}else{String::new()};
         filter_parts.push(format!(
             "[{}:V:0]setpts=PTS-STARTPTS,{rotation_filter}scale={fit_w}:{fit_h}:flags=lanczos,setsar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,fps={fps},settb=AVTB{subs}{timing},format={output_pix_fmt}[{label}]",
@@ -714,13 +729,13 @@ fn build_timeline_command(
     let plan=preset.audio_plan.as_deref();
     let selected:Vec<_>=plan.unwrap_or_default().iter().map(|r|r.info.clone()).collect();
     let main_audio_streams=if plan.is_some(){&selected}else{&main_info.audio_streams};
-    let mut next_input=input_index+usize::from(map_subs);
+    let mut next_input=input_index+map_subs.len();
     let main_audio_count = main_audio_streams.len();
     let needs_timeline = preset.fx.speed!=1. || timeline.has_extras() || !preset.cuts.is_empty();
     let needs_volume = volume_db.abs() > 0.01;
     let codecs_ok_for_copy = !main_audio_streams.is_empty() && main_audio_streams.iter().all(|t| MP4_AUDIO_COPY_CODECS.contains(&t.codec_name.as_str()));
     let mix=main_audio_count>1 && plan.is_some_and(|rows|rows.iter().any(|r|r.mix));
-    let can_stream_copy = !mix && plan.is_none_or(|rows|rows.iter().all(|r|r.copyable())) && preset.audio_mode == "copy" && !needs_volume && !needs_timeline && main_audio_count > 0 && (preset.copy_video || codecs_ok_for_copy);
+    let can_stream_copy = !mix && plan.is_none_or(|rows|rows.iter().all(|r|r.copyable())) && preset.audio_mode == "copy" && !needs_volume && !needs_timeline && main_audio_count > 0 && codecs_ok_for_copy;
     let any_clip_audio = plan.map_or_else(||timeline.any_audio(),|v|!v.is_empty());
     let mut disposition=Vec::<String>::new();
     if let Some(rows)=plan{for(i,r)in rows.iter().enumerate(){disposition.extend([format!("-disposition:a:{i}"),if r.default{"default".into()}else{"0".into()}]);}}
@@ -738,7 +753,7 @@ fn build_timeline_command(
         let mut mapped_audio_labels = Vec::new();
         for track_i in 0..track_count {
             if preset.copy_video && !mix && !needs_volume && preset.audio_mode=="copy"
-                && let Some(row)=plan.and_then(|rows|rows.get(track_i)) && row.copyable() {
+                && let Some(row)=plan.and_then(|rows|rows.get(track_i)) && row.copyable() && MP4_AUDIO_COPY_CODECS.contains(&row.info.codec_name.as_str()) {
                 mapped_audio_labels.push(format!("0:a:{}",row.number));
                 audio_codec_args.extend([format!("-c:a:{track_i}"),"copy".into()]);
                 continue;
@@ -855,16 +870,15 @@ fn build_timeline_command(
     }
     args.extend(["-map_metadata".into(), main_index.to_string()]);
     if !preset.copy_video {args.extend(["-metadata:s:v:0".into(), "rotate=0".into()]);}
-    if soft || preset.copy_video {
-        if map_subs {args.extend(["-map".into(),format!("{input_index}:s:0"),"-c:s".into(),"copy".into(),"-disposition:s:0".into(),"default".into()]);}
-        if preset.copy_video {crate::softsubs::map_original_subs(&mut args,source,map_subs)?;}
-        if let Some(png)=preview_path {
-            args.extend(["-attach".into(),png.to_string_lossy().into_owned(),"-metadata:s:t:0".into(),"mimetype=image/png".into(),"-metadata:s:t:0".into(),"filename=cover.png".into()]);
-        }
-        args.extend(["-f".into(),"matroska".into()]);
-    } else {
-        args.extend(["-movflags".into(),"+faststart".into(),"-f".into(),"mp4".into()]);
+    let keep_chapters=sample.is_none() && preset.copy_source_params && !timeline.edited(preset);
+    args.extend(["-map_chapters".into(), if keep_chapters {main_index.to_string()} else {"-1".into()}]);
+    for (i,name) in map_subs.iter().enumerate(){
+        args.extend(["-map".into(), format!("{}:s:0",input_index+i),
+            format!("-metadata:s:s:{i}"),format!("handler_name={name}"),
+            format!("-disposition:s:{i}"),if i==0{"default".into()}else{"0".into()}]);
     }
+    if preset.copy_video {args.extend(["-map".into(),"0:s?".into()]);}
+    args.extend(["-c:s".into(),"mov_text".into(),"-movflags".into(),"+faststart".into(),"-f".into(),"mp4".into()]);
     args.push(output_path.to_string_lossy().into_owned());
     Ok((args, sample.map_or(full_duration, |s| s.length)))
 }
@@ -936,17 +950,19 @@ pub fn run_encode(
     preset: &Preset,
     output: &Path,
     cancel: &AtomicBool,
+    chapters_omitted: impl FnOnce(),
     mut progress: impl FnMut(u8, f64),
 ) -> Result<()> {
     let temp_dir = TempDir::new().context(crate::settings::text("Не удалось создать временную папку"))?;
     let timeline = Timeline::new(source, preset, ffprobe, Some(cancel))?;
     let (args, total_duration) = build_timeline_command(ffmpeg, source, preset, output, temp_dir.path(), &timeline, None, Some(cancel))?;
-    let expect_subs=args.iter().any(|a|a=="-c:s");
+    if preset.copy_source_params && !timeline.main.chapters.is_empty() && timeline.edited(preset){chapters_omitted();}
+    let expect_subs=args.iter().filter(|a|a.starts_with("-disposition:s:")).count();
     run_encode_graph(ffmpeg, ffprobe, &timeline, preset, args, total_duration, output, cancel, &mut progress, true)?;
-    if expect_subs {
-        let check=output_interruptible(hidden_command(ffprobe).args(["-v","error","-select_streams","s:0","-show_entries","stream=codec_name","-of","csv=p=0"]).arg(output),Some(cancel))?;
-        if !check.status.success() || !matches!(String::from_utf8_lossy(&check.stdout).trim(),"ass"|"subrip") {
-            bail!(crate::settings::text("В итоговом MKV не найдена дорожка субтитров"));
+    if expect_subs>0 {
+        let check=output_interruptible(hidden_command(ffprobe).args(["-v","error","-select_streams","s","-show_entries","stream=codec_name","-of","csv=p=0"]).arg(output),Some(cancel))?;
+        if !check.status.success() || String::from_utf8_lossy(&check.stdout).lines().filter(|s|s.trim()=="mov_text").count()<expect_subs {
+            bail!("{}",crate::settings::pick("В MP4 отсутствуют субтитры","Missing MP4 subtitle streams"));
         }
     }
     Ok(())
@@ -1488,6 +1504,24 @@ mod geometry_tests {
             "-t", "4", "-map", "0:v:0", "-map", "1:a:0", "-map", "2:a:0", "-c:v", "mpeg4", "-c:a", "aac"]).arg(&main));
         run(hidden_command(&ffmpeg).args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=320x180:rate=10",
             "-t", "2", "-c:v", "mpeg4"]).arg(&outro));
+        let chapters=temp.path().join("chapters.txt");
+        fs::write(&chapters,";FFMETADATA1\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=0\nEND=1500\ntitle=First\n[CHAPTER]\nTIMEBASE=1/1000\nSTART=1500\nEND=4000\ntitle=Second\n").unwrap();
+        let chaptered=temp.path().join("chapters.mp4");
+        run(hidden_command(&ffmpeg).arg("-i").arg(&main).arg("-i").arg(&chapters).args(["-map_chapters","1","-c","copy"]).arg(&chaptered));
+        let original=probe_media(&chaptered,&ffprobe).unwrap().chapters;
+        assert_eq!(original,[(0.,"First".into()),(1.5,"Second".into())]);
+        for case in 0..5{
+            let mut p=Preset{copy_video:case<2,copy_source_params:case!=1,..Default::default()};
+            if case==2{p.cuts.push((1.,2.));}
+            if case==3{p.intro_enabled=true;p.intro_path=outro.display().to_string();}
+            let tl=Timeline::new(&chaptered,&p,&ffprobe,None).unwrap();
+            let dest=temp.path().join(format!("case{case}.mp4"));
+            let (args,_)=build_timeline_command(&ffmpeg,&chaptered,&p,&dest,temp.path(),&tl,None,None).unwrap();
+            run(hidden_command(&ffmpeg).args(cpu_args(args)));
+            let info=probe_media(&dest,&ffprobe).unwrap();
+            if case==0 || case==4 {assert_eq!(info.chapters,original);}else{assert!(info.chapters.is_empty());}
+            if case==2{assert!((info.duration-3.).abs()<0.1);}
+        }
         let mut preset = Preset { outro_enabled: true, outro_min_duration_enabled: true,
             outro_min_duration_minutes: 8.0, outro_path: "does-not-exist.mp4".into(), ..Preset::default() };
         // A disabled-by-threshold outro must not be opened or affect audio/geometry.
@@ -1524,8 +1558,12 @@ mod geometry_tests {
               let srt=temp.path().join("extra.srt");
               std::fs::write(&srt,"1\n00:00:00,100 --> 00:00:00,900\nTest\n").unwrap();
               copy.track=Some(crate::subtitles::Track::load(&srt).unwrap());
+              let mut second=copy.track.as_deref().unwrap().clone();
+              second.name="other.srt".into();
+              second.text=second.text.replace("Test","Second");
+              copy.extra_tracks.push(second);
               let tl=Timeline::new(&main,&copy,&ffprobe,None).unwrap();
-              let dest=temp.path().join("copy-video.mkv");
+              let dest=temp.path().join("copy-video.mp4");
               assert!(build_timeline_command(&ffmpeg,&main,&copy,&dest,temp.path(),&tl,None,None).is_err());
               copy.subtitles.soft=true;
               let (args,_)=build_timeline_command(&ffmpeg,&main,&copy,&dest,temp.path(),&tl,None,None).unwrap();
@@ -1533,6 +1571,17 @@ mod geometry_tests {
               assert!(!args.iter().any(|a|a.contains("[vout]") || a=="-r:v:0"));
               run(hidden_command(&ffmpeg).args(args));
               assert_eq!(crate::audio::probe(&dest,false).unwrap().len(),2);
+              let tracks=hidden_command(&ffprobe).args(["-v","error","-select_streams","s","-show_entries","stream=codec_name","-of","csv=p=0"]).arg(&dest).output().unwrap();
+              assert_eq!(String::from_utf8_lossy(&tracks.stdout).matches("mov_text").count(),2);
+              for (i,text) in ["Test","Second"].iter().enumerate(){
+                  let stream=hidden_command(&ffmpeg).arg("-i").arg(&dest).args(["-map",&format!("0:s:{i}"),"-f","srt","-"]).output().unwrap();
+                  assert!(String::from_utf8_lossy(&stream.stdout).contains(text));
+              }
+              copy.copy_video=false;copy.subtitles.soft=false;
+              let hard=temp.path().join("two-hard.mp4");
+              let (args,_)=build_timeline_command(&ffmpeg,&main,&copy,&hard,temp.path(),&tl,None,None).unwrap();
+              assert_eq!(args.join(" ").matches("=filename=").count(),2);
+              run(hidden_command(&ffmpeg).args(cpu_args(args)));
           }
           voice.alias="Микрофон".into();voice.noise_db=Some(12);voice.ceiling_db=Some(-6);voice.default=true;voice.delay=300;voice.normalize=true;voice.gain=-2.;
           rows[0].default=false;rows[0].delay=-200;
@@ -1625,7 +1674,7 @@ Dialogue: 1,0:00:00.50,0:00:09.00,Default,,0,0,0,,{\pos(90,160)\b1}Привет,
             preset.track=Some(crate::subtitles::Track::load(&sub).unwrap());
             for soft in [false,true]{
                 preset.subtitles.soft=soft;
-                let output=temp.path().join(if soft {"track.mkv"}else{"burn.mp4"});
+                let output=temp.path().join(if soft {"track.mp4"}else{"burn.mp4"});
                 let (args,_)=build_timeline_command(&ffmpeg,&main,&preset,&output,temp.path(),&timeline,None,None).unwrap();
                 let graph=&args[args.iter().position(|v|v=="-filter_complex").unwrap()+1];
                 assert_eq!(graph.matches("=filename=").count(),usize::from(!soft));
@@ -1635,8 +1684,8 @@ Dialogue: 1,0:00:00.50,0:00:09.00,Default,,0,0,0,,{\pos(90,160)\b1}Привет,
                 let parsed:Value=serde_json::from_slice(&result.stdout).unwrap();
                 if soft {
                     let packets=parsed["packets"].as_array().unwrap();
-                    assert_eq!(packets.len(),1);
-                    assert_eq!(parsed["streams"][0]["codec_name"],if ext=="ass"{"ass"}else{"subrip"});
+                    let packets:Vec<_>=packets.iter().filter(|p|p["size"]!="2").collect(); assert_eq!(packets.len(),1);
+                    assert_eq!(parsed["streams"][0]["codec_name"],"mov_text");
                     let pts=packets[0]["pts_time"].as_str().unwrap().parse::<f64>().unwrap();
                     let len=packets[0]["duration_time"].as_str().unwrap().parse::<f64>().unwrap();
                     assert!((pts-(d+2.5)).abs()<0.002 && (len-3.5).abs()<0.002,"{packets:?}");
@@ -1648,7 +1697,7 @@ Dialogue: 1,0:00:00.50,0:00:09.00,Default,,0,0,0,,{\pos(90,160)\b1}Привет,
             assert!((edited.main_length-2.2).abs()<0.001);
             for soft in [false,true]{
                 preset.subtitles.soft=soft;
-                let output=temp.path().join(if soft {"cut.mkv"}else{"cut.mp4"});
+                let output=temp.path().join(if soft {"cut-soft.mp4"}else{"cut.mp4"});
                 let (args,expected)=build_timeline_command(&ffmpeg,&main,&preset,&output,temp.path(),&edited,None,None).unwrap();
                 run(hidden_command(&ffmpeg).args(cpu_args(args)));
                 let info=probe_media(&output,&ffprobe).unwrap();
@@ -1657,7 +1706,7 @@ Dialogue: 1,0:00:00.50,0:00:09.00,Default,,0,0,0,,{\pos(90,160)\b1}Привет,
                 if soft{
                     let data=hidden_command(&ffprobe).args(["-v","error","-select_streams","s","-show_packets","-of","json"]).arg(&output).output().unwrap();
                     let v:Value=serde_json::from_slice(&data.stdout).unwrap();
-                    let cue=&v["packets"][0];
+                    let cue=v["packets"].as_array().unwrap().iter().find(|p|p["size"]!="2").unwrap();
                     assert_eq!(cue["pts_time"],"2.900000");
                     assert_eq!(cue["duration_time"],"1.900000");
                 }

@@ -49,15 +49,6 @@ fn ff() -> Result<Command> {
     c.args(["-nostdin", "-v", "error", "-y"]);
     Ok(c)
 }
-pub(crate) fn map_original_subs(args: &mut Vec<String>, path: &Path, added: bool) -> Result<()> {
-    for (i, row) in probe(path)?.iter().enumerate() {
-        let n = i + usize::from(added);
-        args.extend(["-map".into(), format!("0:{}", row.index), format!("-c:s:{n}"),
-            if matches!(row.codec.as_str(), "mov_text" | "text" | "webvtt") { "subrip".into() } else { "copy".into() }]);
-    }
-    args.extend(["-map".into(),"0:t?".into(),"-c:t".into(),"copy".into(),"-map_chapters".into(),"0".into()]);
-    Ok(())
-}
 fn probe(path: &Path) -> Result<Vec<Stream>> {
     let exe = media::find_ffprobe(media::find_ffmpeg().as_deref()).context("ffprobe")?;
     let data = run(media::hidden_command(exe)
@@ -192,7 +183,7 @@ fn remux(path: &Path, remove: Option<&Stream>, add: Option<&Track>, out: &Path) 
     }
     c.args([
         "-map",
-        "0",
+        "0:v", "-map", "0:a?", "-map", "0:s?",
         "-c",
         "copy",
         "-map_chapters",
@@ -207,9 +198,6 @@ fn remux(path: &Path, remove: Option<&Stream>, add: Option<&Track>, out: &Path) 
     for r in &rows {
         if remove.is_some_and(|s| s.index == r.index) {
             continue;
-        }
-        if r.codec == "mov_text" {
-            c.args([&format!("-c:s:{n}"), "subrip"]);
         }
         n += 1;
     }
@@ -232,7 +220,7 @@ fn remux(path: &Path, remove: Option<&Stream>, add: Option<&Track>, out: &Path) 
             ]);
         }
     }
-    run(c.args(["-f", "matroska"]).arg(out))?;
+    run(c.args(["-c:s","mov_text","-movflags","+faststart","-f","mp4"]).arg(out))?;
     ensure!(
         probe(out)?.len() == n + usize::from(add.is_some()),
         "{}",
@@ -325,7 +313,7 @@ impl Panel {
         }
         ui.add_enabled_ui(self.rx.is_none(),|ui|{
             if self.rows.as_ref().is_some_and(Vec::is_empty){ui.weak(pick("Встроенных дорожек нет","No embedded tracks"));}
-            ui.weak(pick("Изменения сохраняются в новую копию MKV без перекодирования видео и звука.","Changes go to a new MKV without re-encoding video or audio."));
+            ui.weak(pick("Изменения сохраняются в новую копию MP4 без перекодирования видео и звука.","Changes go to a new MP4 without re-encoding video or audio."));
             if self.draft.is_none(){
                 for row in self.rows.clone().unwrap_or_default(){
                     ui.group(|ui|{
@@ -354,7 +342,7 @@ impl Panel {
                                 });
                             }
                             if ui.button(pick("Удалить из копии","Remove from copy")).clicked()
-                                && let Some(to)=target(path,"mkv",&format!("without-{}",row.index)){
+                                && let Some(to)=target(path,"mp4",&format!("without-{}",row.index)){
                                 let p=path.to_owned();let s=row.clone();
                                 self.start(move||{save(&to,|tmp|remux(&p,Some(&s),None,tmp))?;Ok(Done::Saved(to))});
                             }
@@ -389,16 +377,14 @@ impl Panel {
                 ui.horizontal_wrapped(|ui|{
                     if ui.button(pick("Применить","Apply")).clicked(){action=1;}
                     if ui.button(if t.ass{"ASS…"}else{pick("Экспорт SRT","Export SRT")}).clicked(){action=2;}
-                    let (caption, hint) = if self.replace.is_some() {
-                        (pick("Заменить в копии MKV","Replace in MKV copy"),
-                         pick("Заменит выбранные субтитры отредактированными в новом MKV. Остальные дорожки сохранятся. Видео и звук копируются без перекодирования. Исходный файл останется без изменений.",
-                              "Replace the selected subtitles in a new MKV. Other tracks are kept. Video and audio are copied without re-encoding. The original stays unchanged."))
-                    } else {
-                        (pick("Добавить в копию MKV","Add to MKV copy"),
-                         pick("Добавит субтитры отдельной отключаемой дорожкой в новый MKV. Все прежние дорожки сохранятся. Видео и звук копируются без перекодирования. Исходный файл останется без изменений.",
-                              "Add a selectable subtitle track to a new MKV. All existing tracks are kept. Video and audio are copied without re-encoding. The original stays unchanged."))
-                    };
-                    if ui.button(caption).on_hover_text(hint).clicked(){action=3;}
+                    if self.replace.is_some() {
+                        let (caption,hint)=
+                        (pick("Заменить в копии MP4","Replace in MP4 copy"),
+                         pick("Заменит выбранные субтитры отредактированными в новом MP4. Остальные дорожки сохранятся. Видео и звук копируются без перекодирования. Исходный файл останется без изменений.",
+                              "Replace the selected subtitles in a new MP4. Other tracks are kept. Video and audio are copied without re-encoding. The original stays unchanged."))
+                        ;
+                        if ui.button(caption).on_hover_text(hint).clicked(){action=3;}
+                    }
                     if ui.button(pick("Закрыть редактор","Close editor")).on_hover_text(pick("Несохранённые изменения будут потеряны","Discard unsaved edits")).clicked(){action=4;}
                 });
                 if action==4{self.draft=None;self.replace=None;self.msg.clear();}
@@ -408,7 +394,7 @@ impl Panel {
                         Ok(track)=>{apply=Some(Arc::new(track));self.msg=pick("Применено","Applied").into();}
                     }
                 } else if action==2 || action==3 {
-                    let ext=if action==3{"mkv"}else if t.ass{"ass"}else{"srt"};
+                    let ext=if action==3{"mp4"}else if t.ass{"ass"}else{"srt"};
                     if let Some(to)=target(path,ext,"edited"){
                         let p=path.to_owned();
                         let old=self.replace.clone();
@@ -522,7 +508,7 @@ fn embedded_roundtrip() -> Result<()> {
     let mut t = read_track(&first, &rows[0])?;
     assert!(t.text.contains("Привет"));
     t.text = t.text.replace("Привет", "Исправлено");
-    let dst = p("copy.mkv");
+    let dst = p("copy.mp4");
     save(&dst, |tmp| {
         remux(&src, Some(&rows[0]), Some(&validate(&t)?), tmp)
     })?;
@@ -531,18 +517,18 @@ fn embedded_roundtrip() -> Result<()> {
     assert_eq!(after[1].lang, "rus");
     assert!(load(&dst, &after[1])?.text.contains("Исправлено"));
     assert!(load(&dst, &after[0])?.text.contains("Привет"));
-    let clean = p("removed.mkv");
+    let clean = p("removed.mp4");
     remux(&dst, Some(&after[1]), None, &clean)?;
     assert_eq!(probe(&clean)?.len(), 1);
-    let bare = p("bare.mkv");
+    let bare = p("bare.mp4");
     remux(&clean, Some(&probe(&clean)?[0]), None, &bare)?;
     assert!(probe(&bare)?.is_empty());
-    let added = p("added.mkv");
+    let added = p("added.mp4");
     remux(&bare, None, Some(&t), &added)?;
     assert_eq!(probe(&added)?.len(), 1);
     let ass = p("styled.ass");
     run(ff()?.arg("-i").arg(&file).args(["-c:s", "ass"]).arg(&ass))?;
-    let styled = p("styled.mkv");
+    let styled = p("styled.mp4");
     remux(
         &bare,
         None,
@@ -550,7 +536,7 @@ fn embedded_roundtrip() -> Result<()> {
         &styled,
     )?;
     let ass_track = load(&styled, &probe(&styled)?[0])?;
-    assert!(ass_track.ass && ass_track.text.contains("Привет"));
+    assert!(!ass_track.ass && ass_track.text.contains("Привет"));
     assert!(save(&src, |_| Ok(())).is_err());
     assert_eq!(std::fs::read(&src)?, original);
     Ok(())

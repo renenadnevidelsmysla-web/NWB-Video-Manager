@@ -1,4 +1,4 @@
-# NWB Video Manager 6.2.3 — User guide
+# NWB Video Manager 6.3.0 — User guide
 
 ## Installation and first launch
 
@@ -18,7 +18,7 @@ The first time you select AV1, read the compatibility warning. After five second
 
 ### Keep the original video stream
 
-Enable **Copy video** before queuing the job. Add a voice-over and choose audio tracks under **Audio**. For selectable text, use **Soft subtitles · MKV**. The resulting MKV retains the main video stream and existing subtitles. External and processed audio is encoded to AAC.
+Enable **Copy video** before queuing the job. Add a voice-over and choose audio tracks under **Audio**. For selectable text, use **Soft subtitles · MP4**. The resulting MP4 retains the main video stream and compatible text subtitles. External and processed audio is encoded to AAC.
 
 Clear **Copy video** to cut or change frames, burn in subtitles, add intros, outros or watermarks, or compress the video. Size-based batch compression and source deletion do not apply in copy mode.
 
@@ -71,11 +71,15 @@ Compatible unedited internal audio can be copied. Filters and external voice-ove
 Select the video to inspect embedded tracks by language, title and codec. Import ASS or SRT for external subtitles. Choose font, alignment, outline and shadow for burned-in text. ASS styles and inline tags can override defaults.
 
 - **Extract** saves ASS or SRT. MP4 mov_text and WebVTT convert to SRT and can lose styling. Other compatible streams can be saved as .mks. PGS and VobSub images are not converted to editable text.
-- **Remove from copy** creates an MKV without the selected track. Open the result and repeat to remove another.
-- **Edit** opens text and timestamps. Keep ASS headers and styles intact and edit Dialogue lines. **Replace in MKV copy** replaces the selected track and puts its replacement last.
+- **Remove from copy** creates an MP4 without the selected track. Open the result and repeat to remove another.
+- **Edit** opens text and timestamps. Keep ASS headers and styles intact and edit Dialogue lines. **Replace in MP4 copy** replaces the selected track and puts its replacement last.
 - **Create SRT** starts a blank script. Pause at a phrase, insert a three-second cue, replace the placeholder and adjust the end. Separate cues with blank lines. **Export SRT** writes a standalone file.
-- **Add to MKV copy** adds a selectable track while retaining existing ones. Video and audio are copied unchanged. Queue edits do not affect these copies. Existing mov_text becomes SRT. Incompatible streams can prevent MKV output.
-- **Apply** connects the current draft to preview and conversion. Ordinary conversion uses a single linked track. Use the MKV copy commands when you need to keep other tracks.
+- **Apply** adds the draft to the current video. Import several SRT or ASS files together or drag them onto the window. All listed files are exported. Select a row to put it first or use × to remove it. Soft subtitles use one mov_text stream per file. ASS styling may change. Burning renders all listed files together, so check the preview for overlapping text.
+- MP4 cannot carry every source stream. Image subtitles require a different workflow. Keep your original if a player cannot display the output.
+
+## Chapters and preview
+
+Choose **Chapters** in the player to jump to a chapter. Enable **Preserve metadata** to keep chapters on an unchanged timeline. Edits, intro, outro and a leading preview frame cause a warning and omit chapters. Switching presets keeps the selected frame for each loaded source.
 
 Extraction and editing share a temporary cache for up to eight text tracks per pass. The first read of a large file can take time. Save drafts before closing and choose a new output name.
 
@@ -90,6 +94,6 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v6.2.3/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v6.3.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.

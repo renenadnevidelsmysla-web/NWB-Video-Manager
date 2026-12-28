@@ -128,7 +128,7 @@ impl Settings {
              ("Конвертация","Conversion"),
              ("Перетащите видео или папку. Выберите кодек и разрешение по короткой стороне. Чем меньше CQ, тем выше качество и обычно больше файл.","Drop videos or folders. Choose a codec and the short-edge resolution. Lower CQ gives higher quality and usually a larger file."),
              ("Аудио и субтитры","Audio and subtitles"),
-             ("Отметьте нужные дорожки, отрегулируйте громкость и задержку. Объединение создаёт одну дорожку. Субтитры можно встроить в изображение или сохранить отдельной дорожкой MKV.","Select tracks, adjust volume and delay, or mix them into one track. Burn subtitles into the picture or keep them as a separate MKV track."),
+             ("Отметьте нужные дорожки, отрегулируйте громкость и задержку. Объединение создаёт одну дорожку. Субтитры можно встроить в изображение или сохранить отдельной дорожкой MP4.","Select tracks, adjust volume and delay, or mix them into one track. Burn subtitles into the picture or keep them as a separate MP4 track."),
              ("Редактирование и сравнение","Editing and comparison"),
              ("Отметьте начало и конец ненужного участка и нажмите «Вырезать». Сравните пробу с оригиналом и примените подходящий CQ.","Mark the start and end of an unwanted section and press Cut. Compare a sample with the original and apply the chosen CQ."),
              ("Очередь и статистика","Queue and statistics"),
@@ -543,8 +543,8 @@ pub fn text(original: &str) -> &str {
         "Не удалось создать временную папку" => {
             "Could not create temporary folder"
         }
-        "В итоговом MKV не найдена дорожка субтитров" => {
-            "Subtitle track missing from output MKV"
+        "В итоговом MP4 не найдена дорожка субтитров" => {
+            "Subtitle track missing from output MP4"
         }
         "Оценка остановлена" => "Estimation stopped",
         "Не удалось создать папку оценки" => {
@@ -665,7 +665,7 @@ pub fn text(original: &str) -> &str {
         "Нет каталога шрифта" => "Missing font directory",
         "Проверьте название шрифта" => "Check font name",
         "Хардсабы · MP4" => "Burn in · MP4",
-        "Софтсабы · MKV" => "Soft subtitles · MKV",
+        "Софтсабы · MP4" => "Soft subtitles · MP4",
         "Заменить базовые стили ASS" => "Override base ASS styles",
         "Переносить текст исходной дорожки" => {
             "Wrap original subtitles"

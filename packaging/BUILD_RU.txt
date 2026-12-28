@@ -18,7 +18,7 @@ python packaging/windows.py dist-minimal
 уберите созданный ранее каталог packaging/payload. Скрипт упакует всё содержимое
 указанного каталога, не кладите туда пользовательские настройки или видео.
 
-6.2.3: релиз Linux собирается на Ubuntu 24.04. После cargo build запустите
+6.3.0: релиз Linux собирается на Ubuntu 24.04. После cargo build запустите
 bash packaging/ffmpeg-linux.sh и bash packaging/package-linux.sh из корня.
-Список пакетов и команды для Windows приведены в packaging/build-623.yml.
-В Windows используется проверенный комплект 6.2.1 с заменой исполняемого файла.
+Список пакетов и команды для Windows приведены в .github/workflows/release-630.yml.
+В Windows используется проверенный комплект 6.2.3 с заменой исполняемого файла.

@@ -95,7 +95,10 @@ pub struct NwbVideoApp {
     audio_source:Option<PathBuf>,audio:HashMap<PathBuf,crate::audio::Panel>, audio_player:crate::player::Player,
     auto:crate::quality::Auto,
     player: crate::player::Player,
-    tracks: HashMap<PathBuf,Arc<crate::subtitles::Track>>,
+    tracks: HashMap<PathBuf,Vec<Arc<crate::subtitles::Track>>>,
+    frames: HashMap<PathBuf,usize>,
+    edit_warning:bool,
+    omitted:Vec<PathBuf>,
     edits: HashMap<PathBuf,crate::edit::Editor>,
     sub_source: Option<PathBuf>,
     softsubs:HashMap<PathBuf,crate::softsubs::Panel>,
@@ -158,7 +161,7 @@ impl NwbVideoApp {
             presets: vec![Preset::default()],
             current_preset: 0, copy_warning:false,
             preset: Preset::default(),
-            edits:Default::default(), player: Default::default(), tracks:Default::default(),softsubs:Default::default(),sub_source:None,
+            edits:Default::default(), player: Default::default(), tracks:Default::default(),frames:Default::default(),edit_warning:false,omitted:vec![],softsubs:Default::default(),sub_source:None,
             input_paths: Vec::new(),
             input_selected: HashSet::new(),
             roots:Default::default(),scans:vec![],monitor:Default::default(),dirty:false,queue: Vec::new(),
@@ -228,10 +231,19 @@ impl NwbVideoApp {
         }
     }
 
+    fn apply_preset(&mut self, i:usize){
+        let enabled=self.preset.preview_enabled;
+        self.preset=self.presets[i].clone();
+        if let Some(path)=self.input_paths.first(){
+            self.preset.preview_enabled=enabled;
+            if let Some(&frame)=self.frames.get(path){self.preset.preview_frame_index=frame;}
+        }
+    }
+
     fn change_preset(&mut self, new_index: usize) {
         if new_index >= self.presets.len() || new_index == self.current_preset { return; }
         self.current_preset = new_index;
-        self.preset = self.presets[new_index].clone();
+        self.apply_preset(new_index);
         self.preset.normalize();
         self.invalidate_estimate();
     }
@@ -283,6 +295,8 @@ impl NwbVideoApp {
         self.roots.retain(|p,_|!self.input_selected.contains(p));
         self.input_paths.retain(|p| !self.input_selected.contains(p));
         self.audio.retain(|p,_|self.input_paths.contains(p));self.edits.retain(|p,_|self.input_paths.contains(p));
+        self.frames.retain(|p,_|self.input_paths.contains(p));
+        self.preset.preview_frame_index=self.input_paths.first().and_then(|p|self.frames.get(p)).copied().unwrap_or(0);
         self.tracks.retain(|key,_|self.input_paths.contains(key));
         self.input_selected.clear();
         self.estimate_cache.clear();
@@ -376,8 +390,15 @@ impl NwbVideoApp {
         self.start_preview_picker(self.input_paths[0].clone(), self.preset.preview_frame_index, PreviewPurpose::Primary);
     }
 
+    fn attach_tracks(&self,source:&Path,p:&mut Preset){
+        let mut rows=self.tracks.get(source).into_iter().flatten();
+        p.track=rows.next().cloned();
+        p.extra_tracks=rows.map(|t|t.as_ref().clone()).collect();
+        if let Some(&frame)=self.frames.get(source){p.preview_frame_index=frame;}
+        else if self.input_paths.first().is_some_and(|first|first!=source){p.preview_frame_index=0;}
+    }
     fn enqueue(&mut self,source:PathBuf,mut preset:Preset){
-        preset.track=self.tracks.get(&source).cloned();preset.audio_plan=self.audio.get(&source).and_then(|a|a.snapshot());
+        self.attach_tracks(&source,&mut preset);preset.audio_plan=self.audio.get(&source).and_then(|a|a.snapshot());
         preset.cuts=self.edits.get(&source).map(|e|e.cuts.clone()).unwrap_or_default();
         if let Some(e)=self.edits.get(&source){preset.fx=e.studio.fx.clone();}
         if !preset.cuts.is_empty()||preset.fx!=Default::default(){preset.delete_source_after=false;}
@@ -388,6 +409,11 @@ impl NwbVideoApp {
         self.queue.push(QueueTask::new(source,preset));
     }
     fn incompatible_subs(&mut self) -> bool {
+        if self.preset.copy_video && (self.preset.preview_enabled || (self.preset.intro_enabled && !self.preset.intro_path.is_empty()) || (self.preset.outro_enabled && !self.preset.outro_path.is_empty()) ||
+           !self.preset.watermarks.is_empty() || self.input_paths.iter().any(|path|self.edits.get(path).is_some_and(|e|!e.cuts.is_empty() || e.studio.fx!=Default::default()))){
+            self.edit_warning=true;
+            return true;
+        }
         if self.preset.copy_video && !self.preset.subtitles.soft && self.input_paths.iter().any(|p|self.tracks.contains_key(p)) {
             self.copy_warning = true;
             return true;
@@ -429,7 +455,7 @@ impl NwbVideoApp {
             return;
         }
         let path = self.pending_batch[self.pending_batch_index].clone();
-        let selected = self.batch_preset.as_ref().map(|p| p.preview_frame_index).unwrap_or(0);
+        let selected = self.frames.get(&path).copied().unwrap_or(0);
         self.start_preview_picker(path, selected, PreviewPurpose::Batch);
         if self.preview_picker.is_none() {
             self.pending_batch_index += 1;
@@ -442,6 +468,7 @@ impl NwbVideoApp {
         picker.cancel.store(true, Ordering::Relaxed);
         if let Some(join) = picker.join { let _ = join.join(); }
         let _keep_cache_dir = picker.preview_dir.clone();
+        if accepted { self.frames.insert(picker.source.clone(),selected.min(29)); }
         match picker.purpose {
             PreviewPurpose::Primary => {
                 if accepted {
@@ -519,6 +546,7 @@ impl NwbVideoApp {
                         task.fps = Some(fps);
                     }
                 }
+                WorkerEvent::ChaptersOmitted(path)=>self.omitted.push(path),
                 WorkerEvent::LogError(e)=>self.monitor.error=crate::local_format!("Ошибка записи истории: {e}","{nwb_part0} {e}",[nwb_part0="Could not write history:"]),
                 WorkerEvent::TaskFinished(r) => {
                     if let Some(task)=self.queue.iter_mut().find(|t|t.id==r.id){
@@ -585,8 +613,8 @@ impl NwbVideoApp {
         if let Some(track)=self.tracks.get(source) {
             use std::hash::{Hash,Hasher};
             let mut h=std::collections::hash_map::DefaultHasher::new();
-            track.text.hash(&mut h);
-            key.push_str(&format!("|{}:{}",track.ass,h.finish()));
+            for t in track {t.text.hash(&mut h);t.ass.hash(&mut h);}
+            key.push_str(&format!("|{}:{}",track.len(),h.finish()));
         }
         if preset.intro_enabled { append_file(&mut key, Path::new(&preset.intro_path)); }
         if preset.outro_enabled { append_file(&mut key, Path::new(&preset.outro_path)); }
@@ -630,7 +658,7 @@ impl NwbVideoApp {
         };
         let source = self.input_paths[0].clone();
         let mut preset = self.preset.clone();
-        preset.track=self.tracks.get(&source).cloned();preset.audio_plan=self.audio.get(&source).and_then(|a|a.snapshot());
+        self.attach_tracks(&source,&mut preset);preset.audio_plan=self.audio.get(&source).and_then(|a|a.snapshot());
         preset.cuts=self.edits.get(&source).map(|e|e.cuts.clone()).unwrap_or_default();
         if let Some(e)=self.edits.get(&source){preset.fx=e.studio.fx.clone();}
         if !preset.cuts.is_empty()||preset.fx!=Default::default(){preset.delete_source_after=false;}
@@ -720,7 +748,8 @@ impl NwbVideoApp {
                     }
                 }
                 if self.preset.copy_video {
-                    ui.label(crate::settings::pick("Видео сохранится в новый MKV без перекодирования. Настройте звук и софтсабы на соответствующих вкладках. Монтаж, заставки, водяные знаки и сжатие не применяются.","Video is copied to a new MKV. Configure audio and soft subtitles in their tabs. Edits, intros, outros, watermarks and compression are skipped."));
+                    ui.label(crate::settings::pick("Видео копируется в MP4 без перекодирования. Для монтажа отключите копирование.","Copy the original video into MP4. Turn off copying to edit frames."));
+                    ui.checkbox(&mut self.preset.copy_source_params,crate::settings::pick("Сохранить метаданные и главы","Keep metadata and chapters"));
                     if !self.preset.subtitles.soft && self.input_paths.iter().any(|p| self.tracks.contains_key(p)) {
                         ui.colored_label(crate::palette::warning(), Preset::copy_error());
                     }
@@ -754,7 +783,7 @@ impl NwbVideoApp {
                 ui.horizontal_wrapped(|ui| {
                     if ui.button(crate::settings::text("Убрать выбранное")).clicked() { self.remove_selected_inputs(); }
                     if ui.button(crate::settings::text("Очистить список")).clicked() {
-                        self.audio.clear();self.audio_source=None;self.edits.clear(); self.tracks.clear(); self.softsubs.clear(); self.sub_source=None; self.roots.clear();self.scans.clear();self.input_paths.clear(); self.input_selected.clear(); self.estimate_cache.clear(); self.invalidate_estimate();
+                        self.audio.clear();self.audio_source=None;self.edits.clear(); self.tracks.clear();self.frames.clear();self.preset.preview_frame_index=0;self.preset.preview_enabled=false; self.softsubs.clear(); self.sub_source=None; self.roots.clear();self.scans.clear();self.input_paths.clear(); self.input_selected.clear(); self.estimate_cache.clear(); self.invalidate_estimate();
                     }
                 });
             });
@@ -771,7 +800,7 @@ impl NwbVideoApp {
                 ui.vertical(|ui| {
                 ui.set_width(controls);
                 if self.preset.copy_video {
-                    ui.heading(crate::settings::pick("Исходный видеопоток · MKV","Original video stream · MKV"));
+                    ui.heading(crate::settings::pick("Исходный видеопоток · MP4","Original video stream · MP4"));
                     ui.label(crate::settings::pick("Кодек, разрешение и частота кадров сохраняются.","Codec, resolution and frame rate are preserved."));
                 } else {
                 ui.heading(RichText::new(crate::settings::text("Видео")).color(crate::palette::ink()));
@@ -810,7 +839,7 @@ impl NwbVideoApp {
                         for n in 1..=7 { let key = format!("p{n}"); ui.selectable_value(&mut self.preset.nvenc_preset, key.clone(), format!("{key} — {}", nvenc_speed_label(&key))); }
                     }); ui.end_row();
 
-                    ui.colored_label(crate::palette::ink(), crate::settings::text("Параметры источника")); if ui.checkbox(&mut self.preset.copy_source_params, crate::settings::text("Сохранить метаданные исходника (цвет / 10-bit)")).changed(){self.depth.update(if self.preset.copy_source_params{&self.input_paths}else{&[]});} ui.end_row();
+                    ui.colored_label(crate::palette::ink(), crate::settings::text("Параметры источника")); if ui.checkbox(&mut self.preset.copy_source_params, crate::settings::pick("Сохранить метаданные (цвет / 10-bit / главы)","Preserve metadata (color / 10-bit / chapters)")).changed(){self.depth.update(if self.preset.copy_source_params{&self.input_paths}else{&[]});} ui.end_row();
                     ui.colored_label(crate::palette::ink(), crate::settings::text("Разрешение"));
                     egui::ComboBox::from_id_salt("resolution").selected_text(resolution_label(&self.preset.resolution_mode)).show_ui(ui, |ui| {
                         for (key, label) in [("source", crate::settings::text("Как в источнике")), ("2160p", "2160p (4K)"), ("1440p", "1440p (2K)"), ("1080p", "1080p (Full HD)"), ("720p", "720p (HD)"), ("480p","480p"), ("custom", crate::settings::text("Пользовательское"))] {
@@ -967,15 +996,15 @@ impl NwbVideoApp {
                     ui.selectable_value(&mut self.sub_source,Some(p.clone()),format!("{}{mark}",name(p))).on_hover_text(p.display().to_string());
                 }
             });
-            if ui.button(crate::settings::text("Импорт ASS / SRT")).clicked() && let Some(file)=FileDialog::new().add_filter(crate::settings::text("Субтитры"),&["ass","srt"]).pick_file(){
-                self.import_track(&current,&file);
+            if ui.button(crate::settings::text("Импорт ASS / SRT")).clicked() && let Some(files)=FileDialog::new().add_filter(crate::settings::text("Субтитры"),&["ass","srt"]).pick_files(){
+                for file in files { self.import_track(&current,&file); }
             }
             if self.tracks.contains_key(&current) && ui.button(crate::settings::text("Убрать субтитры")).clicked(){
                 self.tracks.remove(&current);
                 self.invalidate_estimate();
             }
         });
-        let track=self.tracks.get(&current).cloned();
+        let track=self.tracks.get(&current).and_then(|v|v.first()).cloned();
         if let Some(t)=&track {ui.label(crate::local_format!("{}   ·   Реплик {}   ·   Привязано файлов {} из {}","{}   {nwb_part2} {}   {nwb_part4} {} {nwb_part6} {}",[nwb_part2="·   Cues:",nwb_part4="·   Linked files:",nwb_part6="of"],t.name,t.count,self.tracks.len(),self.input_paths.len()));}
         else { ui.weak(crate::settings::text("Субтитры не выбраны. Перетащите файл ASS или SRT в окно.")); }
         ui.separator();
@@ -984,9 +1013,29 @@ impl NwbVideoApp {
             ui.vertical(|ui|{
                 ui.set_width(425.);
                 egui::ScrollArea::vertical().id_salt("styles").show(ui,|ui|{
+                    ui.heading(crate::settings::pick("Импортируемые субтитры","Imported subtitles"));
+                    if let Some(rows)=self.tracks.get_mut(&current){
+                        let mut remove=None;
+                        let mut select=None;
+                        for (i,t) in rows.iter().enumerate(){
+                            ui.push_id(i,|ui|ui.horizontal(|ui|{
+                                if ui.button("×").on_hover_text(crate::settings::pick("Убрать","Remove")).clicked(){remove=Some(i);}
+                                if ui.selectable_label(i==0,format!("{} · {}",t.name,t.count)).clicked(){select=Some(i);}
+                            }));
+                        }
+                        if let Some(i)=select{rows.swap(0,i);}
+                        if let Some(i)=remove{rows.remove(i);}
+                        if rows.is_empty(){self.tracks.remove(&current);}
+                        if remove.is_some() || select.is_some(){self.invalidate_estimate();}
+                    }
+                    ui.weak(if self.preset.subtitles.soft{
+                        crate::settings::pick("Все файлы станут отдельными дорожками MP4. Выберите строку для предпросмотра. Стили ASS могут измениться.","Each file becomes a separate MP4 track. Select a row to preview. ASS styles may change.")
+                    }else{crate::settings::pick("Все дорожки будут вшиты одновременно. Реплики могут перекрываться.","All tracks will be burned in together. Cues can overlap.")});
+                    ui.separator();
                     if let Some(t)=self.softsubs.entry(current.clone()).or_default().ui(ui,&current,track.as_deref(),self.player.cursor().0){
-                        self.tracks.insert(current.clone(),t);
-                        self.preset.subtitles.soft=true;
+                        let rows=self.tracks.entry(current.clone()).or_default();
+                        if rows.first().is_some_and(|old|old.name==t.name){rows[0]=t;}else{rows.insert(0,t);}
+                        if self.preset.copy_video {self.preset.subtitles.soft=true;}
                         self.invalidate_estimate();
                     }
                     ui.separator();
@@ -1005,7 +1054,7 @@ impl NwbVideoApp {
             });
             ui.vertical(|ui|{
                 ui.set_width(width);
-                let overlay=track.map(|t|(t,self.preset.subtitles.clone(),self.preset.resolution_mode.clone(),self.preset.width.min(self.preset.height)));
+                let overlay=self.tracks.get(&current).map(|rows|(if self.preset.subtitles.soft{rows[..1].to_vec()}else{rows.clone()},self.preset.subtitles.clone(),self.preset.resolution_mode.clone(),self.preset.width.min(self.preset.height)));
                 self.player.show_track(ui,Some(&current),width,overlay);
             });
         });
@@ -1015,7 +1064,9 @@ impl NwbVideoApp {
         match crate::subtitles::Track::load(file) {
             Ok(t)=>{
                 self.status=crate::local_format!("Добавлены субтитры «{}»","{nwb_part0} {}",[nwb_part0="Subtitles added:"],t.name);
-                self.tracks.insert(source.to_owned(),t);
+                let rows=self.tracks.entry(source.to_owned()).or_default();
+                if !rows.contains(&t){rows.push(t);}
+                if self.preset.copy_video {self.preset.subtitles.soft=true;}
                 self.invalidate_estimate();
             }
             Err(e)=>self.status=crate::local_format!("Ошибка импорта субтитров. {e:#}","{nwb_part0} {e:#}",[nwb_part0="Subtitle import failed."]),
@@ -1084,14 +1135,14 @@ impl NwbVideoApp {
                 });
                 if play{reveal=Some(task.output.as_ref().filter(|p|p.is_file()).unwrap_or(&task.source));}
                 if let Some(path)=reveal && let Err(e)=crate::batch::shell(path,play){self.status=e.to_string();}
-                let subs=task.preset.track.as_ref().map(|t|format!("\n{} · {}",t.name,if task.preset.subtitles.soft{"MKV"}else{"MP4"})).unwrap_or_default();
+                let subs=task.preset.track.as_ref().map(|t|format!("\n{} · {}",t.name,if task.preset.subtitles.soft{"MP4 · soft"}else{"MP4 · hard"})).unwrap_or_default();
                 let edits=if task.preset.cuts.is_empty(){String::new()}else{crate::local_format!("\nВырезов: {}","\n{nwb_part2} {}",[nwb_part2="Cuts:"],task.preset.cuts.len())};
                 response.on_hover_text(format!("{}{subs}{edits}\n{}",task.source.display(),task.result));
                 let progress = task.fps.map(|v| crate::local_format!("{}%  |  {v:.1} кадр/с","{}%  /  {v:.1} fps",task.progress))
                     .unwrap_or_else(|| format!("{}%", task.progress));
                 let mut x = rect.left();
                 for (i,(value,w)) in [(index+1).to_string(), task.source.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                        if task.preset.copy_video {crate::settings::pick("Копирование · MKV","Copy · MKV").to_string()} else {crate::settings::text(&task.preset.name).into()},crate::settings::text(&task.status).into(),progress,crate::settings::text(&task.result).into()].into_iter().zip(widths).enumerate() {
+                        if task.preset.copy_video {crate::settings::pick("Копирование · MP4","Copy · MP4").to_string()} else {crate::settings::text(&task.preset.name).into()},crate::settings::text(&task.status).into(),progress,crate::settings::text(&task.result).into()].into_iter().zip(widths).enumerate() {
                     let cell = egui::Rect::from_min_size(egui::pos2(x,rect.top()),egui::vec2(w,row_h));
                     let painter = ui.painter().with_clip_rect(cell);
                     if i==4 {
@@ -1152,7 +1203,7 @@ impl NwbVideoApp {
                     if ui.add_enabled(self.presets.len() > 1, egui::Button::new(crate::settings::text("Удалить"))).clicked() {
                         self.presets.remove(self.current_preset);
                         self.current_preset = self.current_preset.min(self.presets.len() - 1);
-                        self.preset = self.presets[self.current_preset].clone();
+                        self.apply_preset(self.current_preset);
                         self.save_presets();
                         close = true;
                     }
@@ -1302,6 +1353,23 @@ impl eframe::App for NwbVideoApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.edit_warning {
+            egui::Modal::new(egui::Id::unique("edit-copy")).show(&ctx,|ui|{
+                ui.set_max_width(405.);
+                ui.heading(crate::settings::pick("Монтаж требует перекодирования","Edits require encoding"));
+                ui.label(crate::settings::pick("Чтобы применить монтаж, превью, заставки или водяные знаки, отключите копирование и запустите обработку снова.","Turn off copying and start again to apply edits, preview frames, intros, outros or watermarks."));
+                if ui.button(crate::settings::pick("Отключить копирование","Turn off copying")).clicked(){self.preset.copy_video=false;self.edit_warning=false;}
+                if ui.button(crate::settings::text("Отмена")).clicked(){self.edit_warning=false;}
+            });
+        }
+        if !self.omitted.is_empty(){
+            egui::Window::new(crate::settings::pick("Главы не сохранятся","Chapters will be omitted")).collapsible(false).show(&ctx,|ui|{
+                ui.set_max_width(430.);
+                ui.label(crate::settings::pick("При монтаже, добавлении превью, интро или аутро исходные тайминги глав не переносятся.","Editing or adding a preview, intro or outro prevents preserving the original chapter timings."));
+                egui::ScrollArea::vertical().max_height(150.).show(ui,|ui|{for p in &self.omitted{ui.label(p.display().to_string());}});
+                if ui.button("OK").clicked(){self.omitted.clear();}
+            });
+        }
         if self.copy_warning {
             egui::Window::new(RichText::new(crate::settings::pick("Хардсабы требуют перекодирования","Burning subtitles requires encoding")).color(crate::palette::ink()).strong().size(18.))
                 .collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER,egui::Vec2::ZERO)
@@ -1323,14 +1391,14 @@ impl eframe::App for NwbVideoApp {
         if !videos.is_empty(){self.add_input_paths(videos);}
         if !subs.is_empty(){
             self.tab=MainTab::Subtitles;
-            if subs.len()==1 && let Some(src)=self.sub_source.clone().filter(|p|self.input_paths.contains(p)).or_else(||self.input_paths.last().cloned()){
-                self.import_track(&src,&subs[0]);
+            if let Some(src)=self.sub_source.clone().filter(|p|self.input_paths.contains(p)).or_else(||self.input_paths.last().cloned()){
+                for file in subs {self.import_track(&src,&file);}
             }else{self.status=crate::settings::text("Выберите видео и импортируйте один файл субтитров.").into();}
         }
 
         if self.auto.open {
           if let Some(path)=self.input_paths.last().cloned(){
-           let mut p=self.preset.clone();p.track=self.tracks.get(&path).cloned();p.audio_plan=self.audio.get(&path).and_then(|a|a.snapshot());
+           let mut p=self.preset.clone();self.attach_tracks(&path,&mut p);p.audio_plan=self.audio.get(&path).and_then(|a|a.snapshot());
            if let Some(e)=self.edits.get(&path){p.cuts=e.cuts.clone();p.fx=e.studio.fx.clone();}
            let ready=self.ready();
            if let Some(choice)=self.auto.ui(&ctx,&path,&p,ready){
@@ -1433,18 +1501,21 @@ impl eframe::App for NwbVideoApp {
                         let before=(editor.cuts.clone(),editor.studio.fx.clone());
                         egui::ScrollArea::vertical().id_salt("edit_scroll").show(ui,|ui|editor.ui(ui,&mut self.player,&path));
                         let changed=before!=(editor.cuts.clone(),editor.studio.fx.clone());
-                        if std::mem::take(&mut editor.studio.split){
+                        let split=std::mem::take(&mut editor.studio.split);
+                        if split && self.preset.copy_video {self.edit_warning=true;}
+                        else if split {
+                            let split_fx=editor.studio.fx.clone();let split_cuts=editor.cuts.clone();
                             let dur=self.player.cursor().1;
                             let mut bounds=vec![0.];bounds.extend_from_slice(&editor.studio.marks);bounds.push(dur);
                             let mut added=0;
                             for (i,pair) in bounds.windows(2).enumerate(){
                                 let mut p=self.preset.clone();
-                                let mut cuts=editor.cuts.clone();
+                                let mut cuts=split_cuts.clone();
                                 if pair[0]>0.{cuts.push((0.,pair[0]));}
                                 if pair[1]<dur{cuts.push((pair[1],dur));}
                                 p.cuts=crate::edit::merged(cuts);
                                 if crate::edit::retained(&p.cuts,dur,self.player.source_fps.max(1.)).is_empty(){continue}
-                                p.fx=editor.studio.fx.clone();p.track=self.tracks.get(&path).cloned();p.audio_plan=self.audio.get(&path).and_then(|a|a.snapshot());p.delete_source_after=false;p.mass_compression=false;
+                                p.fx=split_fx.clone();self.attach_tracks(&path,&mut p);p.audio_plan=self.audio.get(&path).and_then(|a|a.snapshot());p.delete_source_after=false;p.mass_compression=false;
                                 p.suffix.push_str(&format!("_part{:02}",i+1));p.name.push_str(&crate::local_format!(" · часть {}"," {nwb_part0} {}",[nwb_part0="· part"],i+1));
                                 crate::batch::apply_tree(&mut p,&path,self.roots.get(&path));self.monitor.countdown=None;self.dirty=true;self.queue.push(QueueTask::new(path.clone(),p));added+=1;
                             }
@@ -1655,7 +1726,12 @@ fn subtitles_are_local_to_each_queued_video() {
     app.import_track(&a,&file);
     assert!(app.queue[0].preset.track.as_ref().unwrap().text.contains("Первый"));
     assert!(app.queue[1].preset.track.is_none());
-    assert_eq!(media::build_output_path(&a,&app.queue[0].preset).unwrap().extension().unwrap(),"mkv");
+    app.enqueue(a.clone(),app.preset.clone());
+    let saved=serde_json::to_vec(&app.queue[2]).unwrap();
+    let task:QueueTask=serde_json::from_slice(&saved).unwrap();
+    assert_eq!(task.preset.imports().count(),2);
+    assert!(app.queue[0].preset.extra_tracks.is_empty());
+    assert_eq!(media::build_output_path(&a,&app.queue[0].preset).unwrap().extension().unwrap(),"mp4");
     assert_eq!(media::build_output_path(&a,&app.queue[1].preset).unwrap().extension().unwrap(),"mp4");
     assert!(!serde_json::to_string(&app.queue[0].preset).unwrap().contains("Первый"));
 }
@@ -1791,4 +1867,27 @@ fn copy_warning_white_title_and_body() {
             }
         }
     }
+}
+
+#[test]
+fn edit_copy_guard_and_frame_per_source(){
+    let mut app=NwbVideoApp::new(&eframe::CreationContext::_new_kittest(egui::Context::default()));
+    let a=PathBuf::from("a.mp4");
+    let b=PathBuf::from("b.mp4");
+    app.input_paths=vec![a.clone(),b.clone()];
+    app.preset=Preset{copy_video:true,..Default::default()};
+    app.edits.entry(a.clone()).or_default().cuts.push((1.,2.));
+    app.begin_queue_batch();
+    assert!(app.edit_warning && app.queue.is_empty());
+    app.preset.preview_enabled=true;
+    app.frames.insert(a.clone(),19);
+    app.frames.insert(b.clone(),2);
+    app.presets=vec![Preset::default(),Preset::default()];
+    app.current_preset=0;
+    app.change_preset(1);
+    assert!(app.preset.preview_enabled);
+    assert_eq!(app.preset.preview_frame_index,19);
+    app.fill_empty_queue();
+    assert_eq!(app.queue[0].preset.cuts,[(1.,2.)]);
+    assert_eq!(app.queue[1].preset.preview_frame_index,2);
 }

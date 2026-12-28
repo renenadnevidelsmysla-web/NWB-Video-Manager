@@ -10,6 +10,7 @@ use std::thread::{self, JoinHandle};
 
 #[derive(Debug)]
 pub enum WorkerEvent {
+    ChaptersOmitted(PathBuf),
     TaskStarted { id: String, preset_name: String },
     TaskPhase { id: String, message: String },
     Progress { id: String, percent: u8, fps: f64 },
@@ -109,13 +110,7 @@ pub fn start_worker(
                 // result at the final name and no overwrite of an existing file.
                 let staging = tempfile::Builder::new()
                     .prefix(".nwb-result-")
-                    .suffix(
-                        if task.preset.copy_video || task.preset.track.is_some() && task.preset.subtitles.soft {
-                            ".mkv"
-                        } else {
-                            ".mp4"
-                        },
-                    )
+                    .suffix(".mp4")
                     .tempfile_in(output.parent().unwrap_or_else(|| std::path::Path::new(".")))?
                     .into_temp_path();
                 let _ = sender.send(WorkerEvent::TaskPhase {
@@ -129,6 +124,7 @@ pub fn start_worker(
                     &task.preset,
                     &staging,
                     &cancel_thread,
+                    || {let _=sender.send(WorkerEvent::ChaptersOmitted(task.source.clone()));},
                     {
                         let tx = sender.clone();
                         let id = task.id.clone();

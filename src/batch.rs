@@ -225,6 +225,7 @@ pub fn key(t: &QueueTask) -> u64 {
     let mut p = t.preset.clone();
     p.batch = Default::default();
     p.name.clear();
+    "mp4-v1".hash(&mut h);
     serde_json::to_vec(&(&p, &p.cuts, &p.fx, &p.audio_plan, p.track.as_deref()))
         .unwrap_or_default()
         .hash(&mut h);

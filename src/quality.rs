@@ -168,7 +168,7 @@ fn search(
     let dir = tempfile::tempdir()?;
     let clip = dir.path().join("sample.mp4");
     let mut base = original.clone();
-    base.track = None;
+    base.track = None; base.extra_tracks.clear();
     base.cuts.clear();
     base.fx = Default::default();
     base.watermarks.clear();

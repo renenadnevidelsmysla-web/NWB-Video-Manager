@@ -31,7 +31,8 @@ pub fn theme(style: &mut egui::Style) {
     }
     w.noninteractive.bg_stroke = egui::Stroke::new(1., current().border);
     w.hovered.bg_stroke = egui::Stroke::new(1., current().accent);
-    w.active.bg_stroke = egui::Stroke::new(1., current().accent);
+    w.active.expansion = -1.5;
+    w.active.bg_stroke = egui::Stroke::new(2., current().accent);
 }
 
 pub fn card(ui: &Ui) -> egui::Frame {

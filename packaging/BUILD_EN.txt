@@ -1,4 +1,4 @@
-NWB Video Manager 6.2.3 — Build and packaging
+NWB Video Manager 6.3.0 — Build and packaging
 
 Run commands from the repository root. Use Rust 1.95 and the checked-in lockfile.
 
@@ -11,7 +11,7 @@ libffi-dev fonts-dejavu-core and ffmpeg for tests.
     NWB_TEST_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf cargo test --locked --features eframe/x11 -- --include-ignored
 
 The release targets Ubuntu 24.04. Install the media job dependencies listed in
-packaging/build-623.yml. On a clean checkout run
+.github/workflows/release-630.yml. On a clean checkout run
 
     bash packaging/ffmpeg-linux.sh
     bash packaging/package-linux.sh
@@ -32,7 +32,7 @@ second argument if baseline component lists are missing.
 With a validated vendor/ffmpeg-minimal, run build_minimal_windows.bat compact.
 Alternatively, run cargo build --locked --release and replace nwb-video.exe in
 a clean copy of the complete matching Portable distribution. The release
-workflow uses the verified Windows media files from 6.2.1.
+workflow uses the verified Windows media files from 6.2.3.
 
 Install NSIS 3 with makensis on PATH and Python 3.10 or later. Run
 

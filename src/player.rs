@@ -17,6 +17,7 @@ use std::{
 struct Display {
     source_fps:f64,
     jump: Option<f64>,
+    chapters:Arc<Vec<(f64,String)>>,
     duration: f64,
     position: f64,
     audio: bool,
@@ -179,7 +180,7 @@ fn decode(
     let duration = info.video_duration;
     {
         let mut d = s.display.lock().unwrap();
-        d.source_fps=info.fps;d.duration = duration;
+        d.chapters=Arc::new(info.chapters.clone());d.source_fps=info.fps;d.duration = duration;
         d.audio = info.has_audio()||!s.audition.is_empty();
     }
     let temp = if overlay.is_some() {
@@ -230,7 +231,13 @@ fn decode(
         }else{filter};
         let filter=if still && reference.is_none(){filter.replace(",fps=25:round=up","")}else{filter};
         let filter = if let (Some((track, style, _, _)), Some(dir)) = (&overlay, &temp) {
-            let sub = track.filter(dir.path(), style, info.video_duration, start)?;
+            let mut layers=Vec::new();
+            for (i,t) in track.iter().enumerate(){
+                let folder=dir.path().join(i.to_string());
+                std::fs::create_dir_all(&folder)?;
+                layers.push(t.filter(&folder,style,info.video_duration,start)?);
+            }
+            let sub=layers.join(",");
             format!("{filter},settb=AVTB,{sub},scale={w}:{h}:flags=bilinear,setsar=1")
         } else {
             filter
@@ -362,6 +369,7 @@ pub struct Player {
     volume: Option<u8>,
     audible: bool,
     audio: bool,
+    chapters:Arc<Vec<(f64,String)>>,
     duration: f64,
     pos: f64,
     drag: Option<f64>,
@@ -515,7 +523,7 @@ impl Player {
         if let Some(s) = self.session.clone() {
             let mut d = s.display.lock().unwrap();
             if d.duration > 0. {
-                self.duration = d.duration;self.source_fps=d.source_fps;
+                self.chapters=d.chapters.clone();self.duration = d.duration;self.source_fps=d.source_fps;
             }
             self.audio = d.audio;
             if d.frame.is_some() || !d.status.is_empty() {
@@ -616,6 +624,10 @@ impl Player {
                 self.duration > 0.,
                 egui::Slider::new(&mut seek, 0.0..=self.duration.max(0.001)).show_value(false),
             );
+            for (start,_) in self.chapters.iter(){
+                let x=bar.rect.left()+bar.rect.width()*(*start/self.duration.max(0.001)).clamp(0.,1.) as f32;
+                ui.painter().vline(x,bar.rect.bottom()-5.0..=bar.rect.bottom(),egui::Stroke::new(2.,crate::palette::ink()));
+            }
             if bar.changed() {
                 self.drag = Some(seek);
             }
@@ -663,6 +675,20 @@ impl Player {
                 }
             }
             ui.monospace(format!("{} / {}", time(seek), time(self.duration)));
+            if !self.chapters.is_empty(){
+                let mut target=None;
+                ui.menu_button(crate::settings::pick("Главы","Chapters"),|ui|{
+                    egui::ScrollArea::vertical().max_height(250.).show(ui,|ui|{
+                        let current=self.chapters.partition_point(|(start,_)|*start<=seek);
+                        for (i,(start,title)) in self.chapters.iter().enumerate(){
+                            if ui.selectable_label(current==i+1,format!("{}  {}. {}",time(*start),i+1,title)).clicked(){
+                                target=Some(*start);ui.close();
+                            }
+                        }
+                    });
+                });
+                if let Some(t)=target{self.jump(t);}
+            }
         });
         ui.horizontal_wrapped(|ui| {
             ui.label(crate::settings::text("Громкость"));
@@ -736,7 +762,7 @@ fn player_smoke() -> Result<()> {
         if !enabled {
             Arc::make_mut(&mut reference).text = "1\n00:00:00,120 --> 00:00:00,180\nTEST\n".into();
         }
-        let overlay = Some((reference, Default::default(), "source".into(), 180));
+        let overlay = Some((vec![reference], Default::default(), "source".into(), 180));
         let result = decode(&session, path.clone(), pos, false, true, overlay, None);
         session.kill();
         result?;

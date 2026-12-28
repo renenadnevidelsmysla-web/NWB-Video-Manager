@@ -41,6 +41,8 @@ impl Default for Watermark {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preset {
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub extra_tracks: Vec<crate::subtitles::Track>,
     pub copy_video: bool,
     #[serde(skip)] pub audio_plan:Option<Vec<crate::audio::Track>>,
     #[serde(skip)] pub fx:crate::studio::Fx,
@@ -88,7 +90,7 @@ impl Default for Preset {
     fn default() -> Self {
         Self {
             name: "Стандарт".into(),
-            copy_video:false, audio_plan:None,fx: Default::default(),cuts: vec![],
+            extra_tracks:vec![],copy_video:false, audio_plan:None,fx: Default::default(),cuts: vec![],
             subtitles: Default::default(), track: None,
             codec: "hevc_nvenc".into(),
             cq: 23,
@@ -125,21 +127,18 @@ impl Default for Preset {
 }
 
 impl Preset {
+    pub fn imports(&self)->impl Iterator<Item=&crate::subtitles::Track>{
+        self.track.as_deref().into_iter().chain(self.extra_tracks.iter())
+    }
     pub fn hard_conflict(&self) -> bool {
         self.copy_video && self.track.is_some() && !self.subtitles.soft
     }
     pub fn copy_error() -> &'static str {
-        crate::settings::pick("Чтобы встроить хардсабы в кадры, снимите галочку «Копировать видео» во вкладке конвертации. Для копирования выберите «Софтсабы · MKV».",
-            "To burn subtitles into frames, uncheck Copy video on the conversion tab. To keep the video stream, select soft subtitles (MKV).")
+        crate::settings::pick("Чтобы встроить хардсабы в кадры, снимите галочку «Копировать видео» во вкладке конвертации. Для копирования выберите «Софтсабы · MP4».",
+            "To burn subtitles into frames, uncheck Copy video on the conversion tab. To keep the video stream, select soft subtitles (MP4).")
     }
     pub fn prepare_copy(&mut self) {
         if !self.copy_video { return; }
-        self.cuts.clear();
-        self.fx = Default::default();
-        self.watermarks.clear();
-        self.intro_enabled=false;
-        self.outro_enabled=false;
-        self.preview_enabled=false;
         self.mass_compression=false;
         self.delete_source_after=false;
         self.fps_mode="source".into();

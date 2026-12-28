@@ -75,7 +75,7 @@ impl Default for Style {
         }
     }
 }
-pub type Overlay = (Arc<Track>, Style, String, u32);
+pub type Overlay = (Vec<Arc<Track>>, Style, String, u32);
 
 fn millis(value: &str) -> Result<u64> {
     let parts: Vec<_> = value.trim().split([':', ',', '.']).collect();
@@ -355,7 +355,7 @@ impl Style {
             } else {
                 ui.selectable_value(&mut self.soft, false, crate::settings::text("Хардсабы · MP4"));
             }
-            ui.selectable_value(&mut self.soft, true, crate::settings::text("Софтсабы · MKV"));
+            ui.selectable_value(&mut self.soft, true, crate::settings::pick("Софтсабы · MP4","Soft subtitles · MP4"));
         });
         if ass && !self.soft {
             ui.checkbox(&mut self.override_ass, crate::settings::text("Заменить базовые стили ASS"));

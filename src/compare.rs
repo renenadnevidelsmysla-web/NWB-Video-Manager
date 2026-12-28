@@ -147,7 +147,7 @@ impl Compare {
         self.pending = ahead;
         self.refresh = None;
         self.message.clear();
-        p.track = None;
+        p.track = None; p.extra_tracks.clear();
         p.cuts.clear();
         p.watermarks.clear();
         p.intro_enabled = false;
