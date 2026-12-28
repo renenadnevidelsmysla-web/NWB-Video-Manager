@@ -1,0 +1,107 @@
+name: NWB 6.2.2
+on:
+  push:
+    branches: ['release/6.2.2']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  media:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y nasm clang libvpl-dev libva-dev libdrm-dev libass-dev libfreetype-dev libfontconfig-dev libharfbuzz-dev libfribidi-dev libdav1d-dev libxml2-dev liblzma-dev libbz2-dev meson ninja-build
+          bash packaging/ffmpeg-linux.sh
+          tar czf media.tgz runtime
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-media
+          path: media.tgz
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo +1.95.0 build --release --locked
+          if ($LASTEXITCODE) { exit 1 }
+          Invoke-WebRequest "https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/download/installer/NWB_VIDEO_Portable_x64.zip" -OutFile old.zip
+          if ((Get-FileHash old.zip).Hash -ne 'ee996e7fdd33c8542805f23e50206811d2f4678e33f25a3cb5088cc88c3b36ec') { throw 'Portable hash mismatch' }
+          Expand-Archive old.zip old
+          $dir = (Get-ChildItem old -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          Copy-Item target/release/nwb-video.exe "$dir/nwb-video.exe" -Force
+          & "$dir/ffmpeg.exe" -version
+          if ($LASTEXITCODE) { exit 1 }
+          if (!(Get-Command makensis -ErrorAction SilentlyContinue)) {
+            if (!(Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) { choco install nsis -y }
+            $env:PATH += ';C:\Program Files (x86)\NSIS'
+          }
+          python packaging/windows.py "$dir"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          if-no-files-found: error
+          path: |
+            packaging/NWB_VIDEO_6_2_2_*.zip
+            packaging/NWB_VIDEO_6_2_2_*.exe
+  app:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libwayland-dev libffi-dev ffmpeg fonts-dejavu-core
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo +1.95.0 test --locked --features eframe/x11
+          cargo +1.95.0 build --release --locked --features eframe/x11
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary
+          path: target/release/nwb-video
+  package:
+    needs: [app, media]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: binary
+          path: target/release
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-media
+      - run: |
+          tar xzf media.tgz
+          chmod +x target/release/nwb-video
+          bash packaging/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: NWB_VIDEO_6_2_2_Linux_x86_64.tar.gz
+  publish:
+    needs: [windows, package]
+    if: github.ref == 'refs/heads/release/6.2.2'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum NWB_VIDEO_6_2_2_{Linux_x86_64.tar.gz,Setup_x64.exe,Portable_x64.zip} > NWB_VIDEO_6_2_2_SHA256.txt
+          gh release create v6.2.2 --target "$GITHUB_SHA" --title "NWB Video Manager 6.2.2" --notes-file ../packaging/notes-622.md NWB_VIDEO_6_2_2_*

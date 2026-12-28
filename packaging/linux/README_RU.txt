@@ -1,21 +1,19 @@
-NWB VIDEO 6.2.1 • Linux x86_64 • тестовая сборка
+NWB VIDEO 6.2.2 • Linux x86_64 • тестовая сборка
 
 1. Распакуйте архив в домашнюю папку. Откройте терминал в распакованном каталоге.
    Программа работает напрямую под Linux, без Wine, Proton и Windows DLL.
    Нужны рабочий стол X11 или Wayland с XWayland, OpenGL, ALSA, libwayland-client,
-   glibc от 2.35 и системные ffmpeg и ffprobe в одной папке. Проверьте:
+   glibc от 2.39. Проверьте:
      uname -m
      ldd --version
      ldd ./nwb-video
    Если есть строки «not found», установите указанные библиотеки.
    ARM, чистый Wayland без XWayland и Alpine с musl этой сборкой не поддерживаются.
 
-2. Установите зависимости. Выберите только свой дистрибутив.
+2. Установите зависимости (системный ffmpeg нужен только для резервного режима). Выберите только свой дистрибутив.
    Ubuntu 24.04 / Mint 22 / Debian 13
      sudo apt update
      sudo apt install ffmpeg libasound2t64 libwayland-client0 libgl1 libxkbcommon-x11-0 xwayland xdg-utils fontconfig
-   Debian 12 / Ubuntu 22.04 / Mint 21
-     sudo apt update
      sudo apt install ffmpeg libasound2 libwayland-client0 libgl1 libxkbcommon-x11-0 xwayland xdg-utils fontconfig
    Fedora Workstation
      sudo dnf install ffmpeg-free alsa-lib libwayland-client libglvnd-glx libxkbcommon-x11 xorg-x11-server-Xwayland xdg-utils fontconfig
@@ -23,7 +21,7 @@ NWB VIDEO 6.2.1 • Linux x86_64 • тестовая сборка
      sudo pacman -Syu --needed ffmpeg alsa-lib wayland libglvnd libxkbcommon-x11 xorg-xwayland xdg-utils fontconfig
    Для диалогов выбора файлов нужен xdg-desktop-portal с модулем вашего рабочего стола.
    В стандартных GNOME и KDE он обычно уже есть. Для остальных дистрибутивов найдите
-   аналогичные пакеты. Используйте свежую полную сборку FFmpeg, желательно 7 или 8.
+   аналогичные пакеты. Используйте свежую полную сборку FFmpeg, с нужными аппаратными кодировщиками.
    Доступные кодеки и фильтры зависят от репозитория. Например, ffmpeg-free может
    не включать H.265. На старых системах некоторые кодировщики AV1 могут отсутствовать.
    Для субтитров нужны фильтры subtitles/ass, для водяных знаков drawtext.
@@ -62,3 +60,15 @@ NWB VIDEO 6.2.1 • Linux x86_64 • тестовая сборка
    • Список «ffmpeg -encoders» показывает возможности сборки FFmpeg. Только удачная
      проба подтверждает, что драйвер и устройство доступны. Если проверка не проходит,
      отправьте тестировщику gpu-report.txt вместе с моделью GPU и версией дистрибутива.
+
+6. Совместимость 6.2.2
+   В архиве есть FFmpeg 9.1 с NVENC 13.0. Драйверы GPU ставятся отдельно.
+   Для GTX 1050 Ti с драйвером 580 проверьте hevc_nvenc (8 и 10 бит).
+   На RX 470/480/570/580 проверьте hevc_vaapi 8 бит, нужен Mesa с HEVC.
+   AV1 на этих картах недоступен. Ошибки других производителей ожидаемы.
+   При отсутствии рабочих встроенных инструментов программа ищет их в PATH.
+   Для явной проверки системной сборки:
+     NWB_SYSTEM_FFMPEG=1 ./check-gpu.sh
+     NWB_SYSTEM_FFMPEG=1 ./nwb-video
+   При ошибке Required: 13.1 Found: 13.0 используйте встроенный комплект.
+   Для glibc ниже 2.39 соберите приложение на своей системе с местным FFmpeg.

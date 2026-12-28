@@ -218,7 +218,14 @@ impl Hardware {
                             Ok(o) if o.status.success() => String::new(),
                             Ok(o) => {
                                 let e = String::from_utf8_lossy(&o.stderr);
-                                if e.contains("Unknown encoder") {
+                                if e.contains("Driver does not support the required nvenc API version") {
+                                    let hint = if crate::settings::english() {
+                                        "NVENC API mismatch. Use a compatible FFmpeg build (Pascal: API 13.0, driver 580)."
+                                    } else {
+                                        "Версии NVENC несовместимы. Нужна совместимая сборка FFmpeg (Pascal — API 13.0, драйвер 580)."
+                                    };
+                                    format!("{} {}", hint, e.lines().find(|l| l.contains("Required:")).unwrap_or(""))
+                                } else if e.contains("Unknown encoder") {
                                     crate::settings::text("Нет в сборке FFmpeg").into()
                                 } else {
                                     crate::local_format!("Сбой запуска • {}","{nwb_part0} {}",[nwb_part0="Launch failed •"],

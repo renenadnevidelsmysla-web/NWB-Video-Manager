@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 pub const OPTIONS:[(&str,&str);15]=[
     ("ru","Русский"),("en","English"),("zh-Hans","中国人"),("es","Español"),("hi","हिन्दी"),
-    ("pt","Português"),("ja","日本語"),("tr","Türkçe"),("uz","Oʻzbekcha"),("de","Deutsch"),
+    ("pt","Português"),("ja","日本語"),("tr","Türkçe"),("uz","Ўзбекча"),("de","Deutsch"),
     ("fr","Français"),("it","Italiano"),("ru-old","Древнерусский рофлоязык"),
     ("ru-biz","Корпоративный ебланский"),("ru-1917","Дорѣформенный уважительный")
 ];
@@ -53,9 +53,15 @@ pub fn fonts(ctx:&egui::Context,code:&str){
 fn catalog_and_script_coverage(){
     assert_eq!(OPTIONS.len(),15);
     let faces=[include_bytes!("../assets/fonts/sc.otf").as_slice(),include_bytes!("../assets/fonts/jp.otf").as_slice(),include_bytes!("../assets/fonts/devanagari.ttf").as_slice(),include_bytes!("../assets/fonts/extended.ttf").as_slice()].map(|b|ttf_parser::Face::parse(b,0).unwrap());
+    let uz = index("uz");
+    assert_eq!(OPTIONS[uz].1, "Ўзбекча");
+    for ch in "ЎўҚқҒғҲҳ".chars() {
+        assert!(faces[3].glyph_index(ch).is_some(), "Missing Uzbek glyph {ch}");
+    }
     assert!(table().len()>500);
     for (key,row) in table(){
         assert_eq!(row.len(),13,"{key}");
+        assert!(!row[uz-2].contains('ʻ'), "Uzbek Latin modifier in {key}");
         for entry in row {
             assert!(!entry.trim().is_empty() && !entry.contains('⁇'),"{key}: {entry}");
             for ch in entry.chars().chain("中国人日本語हिन्दीѣіѢ".chars()){

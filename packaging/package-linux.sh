@@ -1,0 +1,21 @@
+#!/bin/bash
+set -euo pipefail
+out=NWB_VIDEO_6_2_2_Linux_x86_64
+mkdir -p "$out/licenses"
+cp -a runtime "$out/"
+cp packaging/linux/* assets/icons/heart.png target/release/nwb-video "$out/"
+cp assets/fonts/*.txt "$out/licenses/"
+for file in ffmpeg ffprobe; do install -m755 packaging/media-wrapper "$out/$file"; done
+chmod +x "$out"/*.sh
+(
+  export HOME=$(mktemp -d)
+  cd "$out"
+  ./install.sh
+  cd "$HOME/.local/opt/nwb-video"
+  ./ffmpeg -version | grep 'ffmpeg version 9.1'
+  ./ffmpeg -v error -f lavfi -i testsrc2 -frames:v 4 -c:v mpeg4 "$HOME/test.mkv"
+  ./ffprobe -v error -show_streams "$HOME/test.mkv" | grep codec_name=mpeg4
+  ./uninstall.sh
+  test ! -e "$HOME/.local/opt/nwb-video/runtime"
+)
+tar czf "$out.tar.gz" "$out"

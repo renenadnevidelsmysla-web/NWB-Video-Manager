@@ -1,7 +1,13 @@
 #!/bin/bash
 set -eu
 cd -- "$(dirname -- "$0")"
-if [[ -x ./ffmpeg && -x ./ffprobe ]]; then PATH="$PWD:$PATH"; fi
+if [[ ${NWB_SYSTEM_FFMPEG:-0} != 1 && -x ./ffmpeg && -x ./ffprobe ]] &&
+   ./ffmpeg -version >/dev/null && ./ffprobe -version >/dev/null; then
+  export PATH="$PWD:$PATH"
+fi
+if command -v nvidia-smi >/dev/null; then
+  nvidia-smi --query-gpu=name,driver_version --format=csv || true
+fi
 for tool in ffmpeg ffprobe; do
  command -v "$tool" || { echo "Отсутствует $tool"; exit 1; }
  "$tool" -version | head -1
