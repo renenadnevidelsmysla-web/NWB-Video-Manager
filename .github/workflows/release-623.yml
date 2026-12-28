@@ -1,0 +1,74 @@
+name: NWB 6.2.3
+on:
+  push:
+    branches: ['release/6.2.3']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          Invoke-WebRequest "https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/download/v6.2.3/NWB_VIDEO_6_2_3_Portable_x64.zip" -OutFile old.zip
+          if ((Get-FileHash old.zip).Hash -ne '33d228166377b71c6d76f4bb6a0e7f689b1a6d42b70832548991697961d23ff8') { throw 'Portable hash mismatch' }
+          Expand-Archive old.zip old
+          $dir = (Get-ChildItem old -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          if (!(Test-Path "$dir/nwb-video.exe")) { throw "Missing application" }
+          & "$dir/ffmpeg.exe" -version
+          if ($LASTEXITCODE) { exit 1 }
+          if (!(Get-Command makensis -ErrorAction SilentlyContinue)) {
+            if (!(Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) { choco install nsis -y }
+            $env:PATH += ';C:\Program Files (x86)\NSIS'
+          }
+          python packaging/windows.py "$dir"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          if-no-files-found: error
+          path: |
+            packaging/NWB_VIDEO_6_2_3_*.zip
+            packaging/NWB_VIDEO_6_2_3_*.exe
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          file=NWB_VIDEO_6_2_3_Linux_x86_64.tar.gz
+          curl -fsSL --retry 3 "https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/download/v6.2.3/$file" -o old.tgz
+          echo "c7132e3abbb605f5a326894f752cdbadfe09f6866204a67e8f4c5f4c572d658f  old.tgz" | sha256sum -c -
+          mkdir -p old target/release
+          tar xzf old.tgz -C old --strip-components=1
+          mv old/runtime .
+          mv old/nwb-video target/release/
+          bash packaging/package-linux.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: NWB_VIDEO_6_2_3_Linux_x86_64.tar.gz
+  publish:
+    needs: [windows, package]
+    if: github.ref == 'refs/heads/release/6.2.3'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum NWB_VIDEO_6_2_3_{Linux_x86_64.tar.gz,Setup_x64.exe,Portable_x64.zip} > NWB_VIDEO_6_2_3_SHA256.txt
+          python ../packaging/refresh-623.py

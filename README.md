@@ -24,8 +24,10 @@ Visit the [Releases](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manag
 
 ## Quick Start
 
+English is selected on first launch. Use the gear menu to switch languages. Your saved preference is preserved.
+
 1. Drag and drop a file or folder onto the **"Conversion"** tab. The program will automatically detect videos, including those in subfolders.
-2. Select a mode based on the table below. For your first compression attempt, try using **H.265** and the **"Auto"** button.
+2. Select a mode in [the user guide](README_EN.md). For your first compression attempt, try using **H.265** and the **"Auto"** button.
 3. Check the output folder and click **"Start Processing."** If the queue is empty, the program will add all imported videos using the current settings. If there are already tasks in the queue, check the **"Queue"** tab first.
 
 > [!TIP]
@@ -46,7 +48,7 @@ Compression requires a **hardware-based H.265 or AV1 encoder**, which may be int
 | Storage | 256 GB SATA SSD | 512 GB NVMe SSD |
 
 
-**Windows** — Windows 10 or 11 (x64). **Linux** — x86_64, glibc 2.39 or later, X11 or Wayland with XWayland, OpenGL, ALSA, bundled FFmpeg 9.1 and FFprobe (set `NWB_SYSTEM_FFMPEG=1` to use system-installed versions). [Installation commands for popular distributions](packaging/linux/README_RU.txt).
+**Windows** — Windows 10 or 11 (x64). **Linux** — x86_64, glibc 2.39 or later, X11 or Wayland with XWayland, OpenGL, ALSA, bundled FFmpeg 9.1 and FFprobe (set `NWB_SYSTEM_FFMPEG=1` to use system-installed versions). [Installation commands for popular distributions](packaging/linux/README_EN.txt).
 
 <details>
 <summary><strong>What to do if an encoder is unavailable?</strong></summary>
@@ -65,4 +67,4 @@ The script will test encoders using synthetic frames. Errors related to missing 
 
 ## Documentation
 
-[Installation on Linux](packaging/linux/README_RU.txt) · [Building and Packaging Releases](packaging/BUILD_RU.txt)
+[User guide](README_EN.md) · [Installation on Linux](packaging/linux/README_EN.txt) · [Building and Packaging Releases](packaging/BUILD_EN.txt)

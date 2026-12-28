@@ -1,4 +1,4 @@
-NWB VIDEO 6.2.2 • Linux x86_64 • тестовая сборка
+NWB VIDEO 6.2.3 • Linux x86_64 • тестовая сборка
 
 1. Распакуйте архив в домашнюю папку. Откройте терминал в распакованном каталоге.
    Программа работает напрямую под Linux, без Wine, Proton и Windows DLL.
@@ -14,7 +14,6 @@ NWB VIDEO 6.2.2 • Linux x86_64 • тестовая сборка
    Ubuntu 24.04 / Mint 22 / Debian 13
      sudo apt update
      sudo apt install ffmpeg libasound2t64 libwayland-client0 libgl1 libxkbcommon-x11-0 xwayland xdg-utils fontconfig
-     sudo apt install ffmpeg libasound2 libwayland-client0 libgl1 libxkbcommon-x11-0 xwayland xdg-utils fontconfig
    Fedora Workstation
      sudo dnf install ffmpeg-free alsa-lib libwayland-client libglvnd-glx libxkbcommon-x11 xorg-x11-server-Xwayland xdg-utils fontconfig
    Arch / EndeavourOS / Manjaro
@@ -61,7 +60,7 @@ NWB VIDEO 6.2.2 • Linux x86_64 • тестовая сборка
      проба подтверждает, что драйвер и устройство доступны. Если проверка не проходит,
      отправьте тестировщику gpu-report.txt вместе с моделью GPU и версией дистрибутива.
 
-6. Совместимость 6.2.2
+6. Совместимость 6.2.3
    В архиве есть FFmpeg 9.1 с NVENC 13.0. Драйверы GPU ставятся отдельно.
    Для GTX 1050 Ti с драйвером 580 проверьте hevc_nvenc (8 и 10 бит).
    На RX 470/480/570/580 проверьте hevc_vaapi 8 бит, нужен Mesa с HEVC.

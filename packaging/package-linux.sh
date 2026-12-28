@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-out=NWB_VIDEO_6_2_2_Linux_x86_64
+out=NWB_VIDEO_6_2_3_Linux_x86_64
 mkdir -p "$out/licenses"
 cp -a runtime "$out/"
 cp packaging/linux/* assets/icons/heart.png target/release/nwb-video "$out/"
@@ -12,6 +12,7 @@ chmod +x "$out"/*.sh
   cd "$out"
   ./install.sh
   cd "$HOME/.local/opt/nwb-video"
+  test -s README_EN.txt && test -s README_RU.txt
   ./ffmpeg -version | grep 'ffmpeg version 9.1'
   ./ffmpeg -v error -f lavfi -i testsrc2 -frames:v 4 -c:v mpeg4 "$HOME/test.mkv"
   ./ffprobe -v error -show_streams "$HOME/test.mkv" | grep codec_name=mpeg4

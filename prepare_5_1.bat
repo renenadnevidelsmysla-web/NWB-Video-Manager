@@ -33,6 +33,7 @@ xcopy "%BUNDLE%\licenses" "NWB-5.1.new\licenses\" /I /E /Y /Q >nul || goto faile
 copy /y "nwb-video.exe" "NWB-5.1.new\" >nul || goto failed
 copy /y "scripts\LICENSE-VMAF.txt" "NWB-5.1.new\" >nul || exit /b 1
 copy /y "start_p_cores.bat" "NWB-5.1.new\" >nul || exit /b 1
+copy /y "README_EN.md" "NWB-5.1.new\" >nul || goto failed
 copy /y "README_RU.md" "NWB-5.1.new\" >nul || goto failed
 ren "NWB-5.1.new" "NWB-5.1" || goto failed
 echo Ready: "%CD%\NWB-5.1\nwb-video.exe"

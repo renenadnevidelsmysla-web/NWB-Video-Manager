@@ -18,7 +18,7 @@ if (( bundled )); then
   install -m755 ffmpeg ffprobe "$dir/"
 fi
 install -m755 nwb-video check-gpu.sh uninstall.sh "$dir/"
-install -m644 heart.png README_RU.txt "$dir/"
+install -m644 heart.png README_EN.txt README_RU.txt "$dir/"
 install -m644 licenses/*.txt "$dir/licenses/"
 cat >"$menu/nwb-video.desktop" <<DESKTOP
 [Desktop Entry]
