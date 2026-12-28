@@ -1,7 +1,7 @@
-name: NWB 6.2.2
+name: NWB 6.2.3
 on:
   push:
-    branches: ['release/6.2.2']
+    branches: ['release/6.2.3']
   workflow_dispatch:
 permissions:
   contents: read
@@ -45,8 +45,8 @@ jobs:
           name: windows
           if-no-files-found: error
           path: |
-            packaging/NWB_VIDEO_6_2_2_*.zip
-            packaging/NWB_VIDEO_6_2_2_*.exe
+            packaging/NWB_VIDEO_6_2_3_*.zip
+            packaging/NWB_VIDEO_6_2_3_*.exe
   app:
     runs-on: ubuntu-24.04
     steps:
@@ -80,10 +80,10 @@ jobs:
       - uses: actions/upload-artifact@v4
         with:
           name: linux
-          path: NWB_VIDEO_6_2_2_Linux_x86_64.tar.gz
+          path: NWB_VIDEO_6_2_3_Linux_x86_64.tar.gz
   publish:
     needs: [windows, package]
-    if: github.ref == 'refs/heads/release/6.2.2'
+    if: github.ref == 'refs/heads/release/6.2.3'
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -103,5 +103,5 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd dist
-          sha256sum NWB_VIDEO_6_2_2_{Linux_x86_64.tar.gz,Setup_x64.exe,Portable_x64.zip} > NWB_VIDEO_6_2_2_SHA256.txt
-          gh release create v6.2.2 --target "$GITHUB_SHA" --title "NWB Video Manager 6.2.2" --notes-file ../packaging/notes-622.md NWB_VIDEO_6_2_2_*
+          sha256sum NWB_VIDEO_6_2_3_{Linux_x86_64.tar.gz,Setup_x64.exe,Portable_x64.zip} > NWB_VIDEO_6_2_3_SHA256.txt
+          gh release create v6.2.3 --target "$GITHUB_SHA" --title "NWB Video Manager 6.2.3" --notes-file ../packaging/notes-623.md NWB_VIDEO_6_2_3_*
