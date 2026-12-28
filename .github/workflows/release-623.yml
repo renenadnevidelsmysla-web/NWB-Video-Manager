@@ -104,4 +104,4 @@ jobs:
         run: |
           cd dist
           sha256sum NWB_VIDEO_6_2_3_{Linux_x86_64.tar.gz,Setup_x64.exe,Portable_x64.zip} > NWB_VIDEO_6_2_3_SHA256.txt
-          gh release create v6.2.3 --target "$GITHUB_SHA" --title "NWB Video Manager 6.2.3" --notes-file ../packaging/notes-623.md NWB_VIDEO_6_2_3_*
+          python ../packaging/refresh-623.py

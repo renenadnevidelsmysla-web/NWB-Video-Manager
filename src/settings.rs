@@ -37,7 +37,11 @@ impl Settings {
         let mut s: Self = std::fs::read(dir.join("interface.json"))
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default();
+            .unwrap_or_else(|| Self {
+                language: "en".into(),
+                en: true,
+                ..Self::default()
+            });
 
         if s.language.is_empty(){s.language=if s.en{"en"}else{"ru"}.into();}
         s.apply(ctx);
@@ -805,6 +809,15 @@ fn language_menu_and_reload(){
     }
     let dir=tempfile::tempdir().unwrap();
     let ctx=egui::Context::default();
+    let first = Settings::load(dir.path(), &ctx);
+    assert_eq!(first.language, "en");
+    assert_eq!(crate::language::current(), crate::language::index("en"));
+    assert_eq!(text("Добавить папку"), "Add folder");
+    for (legacy, expected) in [(false, "ru"), (true, "en")] {
+        std::fs::write(dir.path().join("interface.json"),
+            serde_json::json!({"en": legacy}).to_string()).unwrap();
+        assert_eq!(Settings::load(dir.path(), &ctx).language, expected);
+    }
     for (i,(code,title)) in crate::language::OPTIONS.into_iter().enumerate(){
         let prefs=Settings{language:code.to_owned(),..Default::default()};
         prefs.save(dir.path()).unwrap();
