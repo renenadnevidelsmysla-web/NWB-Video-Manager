@@ -1,69 +1,68 @@
 <div align="center">
-  <img src="assets/icons/heart.png" width="92" height="92" alt="">
-  <h1>NWB Video Manager</h1>
-  <p><strong>Сжатие видео на GPU, монтаж, аудиодорожки и субтитры</strong></p>
-  <p>6.2.3 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (бета) &nbsp; · &nbsp; Rust + FFmpeg</p>
-  <p>
-    <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases"><strong>Скачать программу</strong></a>
-    &nbsp; · &nbsp; <a href="#start">Быстрый старт</a>
-    &nbsp; · &nbsp; <a href="#requirements">Системные требования</a>
-    &nbsp; · &nbsp; <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/issues">Сообщить об ошибке</a>
-  </p>
+<img src="assets/icons/heart.png" width="92" height="92" alt="">
+<h1>NWB Video Manager</h1>
+<p><strong>GPU-accelerated video compression, editing, audio tracks, and subtitles</strong></p>
+<p>6.2.3 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (beta) &nbsp; · &nbsp; Rust + FFmpeg</p>
+<p>
+<a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases"><strong>Download the application</strong></a>
+&nbsp; · &nbsp; <a href="#start">Quick Start</a>
+&nbsp; · &nbsp; <a href="#requirements">System Requirements</a>
+&nbsp; · &nbsp; <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/issues">Report a Bug</a>
+</p>
 </div>
 
 ---
 
-**NWB Video Manager** помогает сжать любые видео в любом количестве с любым желаемым качеством, подготовить игровой клип или добавить к фильму озвучку и субтитры. Перед обработкой можно сравнить несколько вариантов качества на одном фрагменте. Если меняется только звук или добавляются отключаемые субтитры, исходное видео можно сохранить без перекодирования.
+**NWB Video Manager** helps you compress any number of videos at your preferred quality level, prepare gaming clips, or add audio tracks and subtitles to movies. Before processing, you can compare different quality settings using a sample clip. If you are only changing the audio or adding toggleable subtitles, the original video can be preserved without re-encoding.
 
-## Какую версию скачать
+## Which version to download
 
-Откройте [Releases](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases) и выберите желаемый вид программы.
+Visit the [Releases](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases) page and choose the version that suits your needs.
 
 
 <a id="start"></a>
 
-## Быстрый старт
+## Quick Start
 
-1. Перетащите файл или папку на вкладку **«Конвертация»**. Программа найдёт видео и во вложенных папках.
-2. Выберите режим по таблице ниже. Для первого сжатия попробуйте **H.265** и кнопку **«Авто»**.
-3. Проверьте папку вывода и нажмите **«Начать обработку»**. Если очередь пуста, программа добавит все импортированные видео с текущими настройками. Если задания уже есть, сначала проверьте вкладку **«Очередь»**.
+1. Drag and drop a file or folder onto the **"Conversion"** tab. The program will automatically detect videos, including those in subfolders.
+2. Select a mode based on the table below. For your first compression attempt, try using **H.265** and the **"Auto"** button.
+3. Check the output folder and click **"Start Processing."** If the queue is empty, the program will add all imported videos using the current settings. If there are already tasks in the queue, check the **"Queue"** tab first.
 
 > [!TIP]
-> **Чем меньше CQ, тем выше заданное качество** и больше файл. При ручной настройке двигайте ползунок вправо для повышения качества. Одинаковое значение CQ у разных кодировщиков может дать разный результат.
+> **A lower CQ value results in higher quality** and a larger file size. When configuring manually, move the slider to the right to increase quality. Note that the same CQ value may yield different results depending on the encoder used.
 
 <a id="requirements"></a>
 
-## Системные требования
+## System Requirements
 
-Для сжатия нужен **аппаратный кодировщик H.265 или AV1**. Он может быть встроен в процессор или находиться на дискретной видеокарте. Поддержка воспроизведения кодека сама по себе не гарантирует возможность записи. Программного кодирования видео на CPU нет и не планируется.
+Compression requires a **hardware-based H.265 or AV1 encoder**, which may be integrated into the processor or located on a discrete graphics card. Support for *playing back* a codec does not guarantee the ability to *encode* (record) using it. Software-based encoding (using the CPU) is not supported and is not planned.
 
-| Компонент | Минимальные | Рекомендованные |
+| Component | Minimum | Recommended |
 | --- | --- | --- |
-| Процессор | x86-64, 4 ядра Skylake или Zen 1| x86-64, 6 ядер Alder Lake или Zen 3|
-| Оперативная память | 8 ГБ | 12 ГБ |
-| Графика | GTX 1050ti ; AMD Radeon RX 560 ; Intel UHD 730 | RTX 4060 ; AMD RX 7600 ; Intel ARC B570 |
-| Экран | 1920 × 1080 | 1920 × 1080 и выше |
-| Накопитель | 256 ГБ SSD SATA | 512 ГБ SSD NVME |
+| Processor | x86-64, 4-core Skylake or Zen 1 | x86-64, 6-core Alder Lake or Zen 3 |
+| RAM | 8 GB | 12 GB |
+| Graphics | GTX 1050 Ti; AMD Radeon RX 560; Intel UHD 730 | RTX 4060; AMD RX 7600; Intel ARC B570 |
+| Display | 1920 × 1080 | 1920 × 1080 or higher |
+| Storage | 256 GB SATA SSD | 512 GB NVMe SSD |
 
 
-**Windows** — Windows 10 и 11 x64.
-**Linux** — x86_64, glibc 2.39 или новее, X11 либо Wayland с XWayland, OpenGL, ALSA, встроенные FFmpeg 9.1 и FFprobe (для системных задайте NWB_SYSTEM_FFMPEG=1). [Команды установки для популярных дистрибутивов](packaging/linux/README_RU.txt).
+**Windows** — Windows 10 or 11 (x64). **Linux** — x86_64, glibc 2.39 or later, X11 or Wayland with XWayland, OpenGL, ALSA, bundled FFmpeg 9.1 and FFprobe (set `NWB_SYSTEM_FFMPEG=1` to use system-installed versions). [Installation commands for popular distributions](packaging/linux/README_RU.txt).
 
 <details>
-<summary><strong>Что делать, если кодировщик недоступен?</strong></summary>
+<summary><strong>What to do if an encoder is unavailable?</strong></summary>
 
-Откройте проверку оборудования в меню выбора кодека. Посмотрите результат для нужной глубины цвета. Если доступен H.265, но отсутствует AV1, для начала попробуйте H.265.
+Open the hardware check tool from the codec selection menu. Review the results for your desired color depth. If H.265 is available but AV1 is missing, try using H.265 instead.
 
-В Linux откройте терминал в распакованной папке и выполните
+On Linux, open a terminal in the extracted folder and run:
 
 ```bash
 bash check-gpu.sh 2>&1 | tee gpu-report.txt
 ```
 
-Скрипт проверит кодировщики на синтетических кадрах. Ошибки для отсутствующих видеокарт ожидаемы. Если нужный режим не проходит проверку, приложите к [сообщению об ошибке](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/issues) модель GPU, версию ОС, драйвера и соответствующие строки отчёта.
+The script will test encoders using synthetic frames. Errors related to missing hardware components are expected. If a required mode fails the check, please include your GPU model, OS version, driver version, and the relevant lines from the report when submitting an [issue](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/issues).
 
 </details>
 
-## Документация
+## Documentation
 
-[Установка в Linux](packaging/linux/README_RU.txt) · [Сборка и упаковка релизов](packaging/BUILD_RU.txt)
+[Installation on Linux](packaging/linux/README_RU.txt) · [Building and Packaging Releases](packaging/BUILD_RU.txt)
