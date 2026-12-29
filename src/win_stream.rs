@@ -16,8 +16,8 @@ impl Channel {
     pub fn new()->io::Result<Self>{
         let path=format!(r"\\.\pipe\nwb-{}.mkv",uuid::Uuid::new_v4());
         let name:Vec<u16>=path.encode_utf16().chain([0]).collect();
-        // Inbound, first instance only, byte mode, nonblocking, reject remote clients.
-        let handle=unsafe{CreateNamedPipeW(name.as_ptr(),1|0x80000,1|8,1,0,262144,0,ptr::null_mut())};
+        // Inbound with FILE_WRITE_ATTRIBUTES for SetNamedPipeHandleState, first instance only, byte mode, nonblocking, reject remote clients.
+        let handle=unsafe{CreateNamedPipeW(name.as_ptr(),1|0x100|0x80000,1|8,1,0,262144,0,ptr::null_mut())};
         if handle as isize == -1{return Err(io::Error::last_os_error());}
         Ok(Self{path,reader:unsafe{File::from_raw_handle(handle)}})
     }
@@ -42,7 +42,7 @@ impl Channel {
         }
         // Blocking reads from here on. Hand ownership to the next process.
         if unsafe{SetNamedPipeHandleState(handle,&0,ptr::null_mut(),ptr::null_mut())}==0{
-            return Err(io::Error::last_os_error().into());
+            anyhow::bail!("SetNamedPipeHandleState: {}",io::Error::last_os_error());
         }
         Ok(self.reader.into())
     }
