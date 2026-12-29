@@ -376,6 +376,9 @@ impl Depth {
                 let _ = tx.send(false);
             });
         }
+        self.poll();
+    }
+    pub fn poll(&mut self){
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
                 Ok(ten) => {

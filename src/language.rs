@@ -14,7 +14,12 @@ pub fn set(code:&str){ACTIVE.store(index(code),Ordering::Relaxed);}
 pub fn current()->usize{ACTIVE.load(Ordering::Relaxed)}
 fn table()->&'static HashMap<String,Vec<String>>{
     static DATA:OnceLock<HashMap<String,Vec<String>>>=OnceLock::new();
-    DATA.get_or_init(||serde_json::from_str(include_str!("../assets/i18n/ui.json")).expect("UI translations"))
+    DATA.get_or_init(||{
+        let mut table:HashMap<String,Vec<String>>=serde_json::from_str(include_str!("../assets/i18n/ui.json")).expect("UI translations");
+        let extra:HashMap<String,Vec<String>>=serde_json::from_str(include_str!("../assets/i18n/workspace.json")).expect("Workspace translations");
+        table.extend(extra);
+        table
+    })
 }
 pub fn translate(key:&str)->&str{
     let Some(column)=current().checked_sub(2) else{return key};

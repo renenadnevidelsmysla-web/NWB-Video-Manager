@@ -1,3 +1,7 @@
+mod sidecars;
+mod project;
+mod jobs;
+mod workspace;
 use crate::media::{self, MediaInfo, find_ffmpeg, find_ffprobe};
 use crate::models::{Preset, QueueTask, Watermark};
 use crate::worker::{WorkerEvent, WorkerHandle, start_worker};
@@ -92,7 +96,7 @@ fn action_button(icon: &egui::TextureHandle, label: &'static str) -> egui::Butto
 }
 
 pub struct NwbVideoApp {
-    audio_source:Option<PathBuf>,audio:HashMap<PathBuf,crate::audio::Panel>, audio_player:crate::player::Player,
+    active:usize, source_query:String, estimate_checked:Option<std::time::Instant>,audio:HashMap<PathBuf,crate::audio::Panel>, audio_player:crate::player::Player,
     auto:crate::quality::Auto,
     player: crate::player::Player,
     tracks: HashMap<PathBuf,Vec<Arc<crate::subtitles::Track>>>,
@@ -100,7 +104,7 @@ pub struct NwbVideoApp {
     edit_warning:bool,
     omitted:Vec<PathBuf>,
     edits: HashMap<PathBuf,crate::edit::Editor>,
-    sub_source: Option<PathBuf>,
+
     softsubs:HashMap<PathBuf,crate::softsubs::Panel>,
     toolbar_icons: ToolbarIcons,
     settings:crate::settings::Settings,
@@ -117,7 +121,10 @@ pub struct NwbVideoApp {
     dirty:bool,
     queue: Vec<QueueTask>,
     queue_selected: HashSet<String>,
-    depth:crate::hardware::Depth,hardware:crate::hardware::Hardware, compare:crate::compare::Compare,
+    jobs: jobs::View,
+    pending_project: Option<project::Pending>,
+    sidecars:sidecars::Search,
+    depth_refresh:bool, depth:crate::hardware::Depth,hardware:crate::hardware::Hardware, compare:crate::compare::Compare,
     tab: MainTab,
     worker: Option<WorkerHandle>,
     worker_rx: Receiver<WorkerEvent>,
@@ -161,12 +168,12 @@ impl NwbVideoApp {
             presets: vec![Preset::default()],
             current_preset: 0, copy_warning:false,
             preset: Preset::default(),
-            edits:Default::default(), player: Default::default(), tracks:Default::default(),frames:Default::default(),edit_warning:false,omitted:vec![],softsubs:Default::default(),sub_source:None,
+            edits:Default::default(), player: Default::default(), tracks:Default::default(),frames:Default::default(),edit_warning:false,omitted:vec![],softsubs:Default::default(),
             input_paths: Vec::new(),
             input_selected: HashSet::new(),
             roots:Default::default(),scans:vec![],monitor:Default::default(),dirty:false,queue: Vec::new(),
-            queue_selected: HashSet::new(),
-            audio_source:None,audio:Default::default(),audio_player:Default::default(),auto:Default::default(),depth:Default::default(),hardware:Default::default(),compare:Default::default(),tab: MainTab::Convert,
+            queue_selected: HashSet::new(), jobs:Default::default(),pending_project:None,sidecars:Default::default(),
+            active:0,source_query:String::new(),estimate_checked:None,audio:Default::default(),audio_player:Default::default(),auto:Default::default(),depth_refresh:true,depth:Default::default(),hardware:Default::default(),compare:Default::default(),tab: MainTab::Convert,
             worker: None,
             worker_rx,
             worker_tx,
@@ -235,9 +242,10 @@ impl NwbVideoApp {
     fn apply_preset(&mut self, i:usize){
         let enabled=self.preset.preview_enabled;
         self.preset=self.presets[i].clone();
-        if let Some(path)=self.input_paths.first(){
+        self.depth_refresh=true;
+        if let Some(path)=self.input_paths.get(self.active){
             self.preset.preview_enabled=enabled;
-            if let Some(&frame)=self.frames.get(path){self.preset.preview_frame_index=frame;}
+            self.preset.preview_frame_index=self.frames.get(path).copied().unwrap_or(0);
         }
     }
 
@@ -279,12 +287,14 @@ impl NwbVideoApp {
             if root.is_none() && !path.is_file(){continue}
             if let Some(root)=root{self.roots.entry(path.clone()).or_insert(root);}
             if !known.insert(path.clone()){continue}
-            self.sub_source=Some(path.clone());self.audio_source=Some(path.clone());
+
             self.input_paths.push(path);
             added += 1;
         }
         if added==0{self.status=crate::settings::text("Новых видео не найдено").into();}
         if added > 0 {
+            self.depth_refresh=true;
+            self.activate(self.input_paths.len()-1);
             self.input_selected.clear();
             self.status = crate::local_format!("Добавлено файлов: {added}","{nwb_part0} {added}",[nwb_part0="Files added:"]);
             self.estimate_cache.clear();
@@ -293,12 +303,18 @@ impl NwbVideoApp {
     }
 
     fn remove_selected_inputs(&mut self) {
+        let old=self.input_paths.get(self.active).cloned();
         self.roots.retain(|p,_|!self.input_selected.contains(p));
         self.input_paths.retain(|p| !self.input_selected.contains(p));
-        self.audio.retain(|p,_|self.input_paths.contains(p));self.edits.retain(|p,_|self.input_paths.contains(p));
-        self.frames.retain(|p,_|self.input_paths.contains(p));
-        self.preset.preview_frame_index=self.input_paths.first().and_then(|p|self.frames.get(p)).copied().unwrap_or(0);
-        self.tracks.retain(|key,_|self.input_paths.contains(key));
+        self.audio.retain(|p,_|!self.input_selected.contains(p));
+        self.edits.retain(|p,_|!self.input_selected.contains(p));
+        self.frames.retain(|p,_|!self.input_selected.contains(p));
+        self.tracks.retain(|p,_|!self.input_selected.contains(p));
+        self.softsubs.retain(|p,_|!self.input_selected.contains(p));
+        let next=old.and_then(|path| self.input_paths.iter().position(|p|p==&path))
+            .unwrap_or(self.active.min(self.input_paths.len().saturating_sub(1)));
+        self.depth_refresh=true;
+        self.activate(next);
         self.input_selected.clear();
         self.estimate_cache.clear();
         self.invalidate_estimate();
@@ -388,7 +404,7 @@ impl NwbVideoApp {
             self.status = crate::settings::text("Сначала добавьте хотя бы одно исходное видео в список.").into();
             return;
         }
-        self.start_preview_picker(self.input_paths[0].clone(), self.preset.preview_frame_index, PreviewPurpose::Primary);
+        self.start_preview_picker(self.input_paths[self.active].clone(), self.preset.preview_frame_index, PreviewPurpose::Primary);
     }
 
     fn attach_tracks(&self,source:&Path,p:&mut Preset){
@@ -396,7 +412,7 @@ impl NwbVideoApp {
         p.track=rows.next().cloned();
         p.extra_tracks=rows.map(|t|t.as_ref().clone()).collect();
         if let Some(&frame)=self.frames.get(source){p.preview_frame_index=frame;}
-        else if self.input_paths.first().is_some_and(|first|first!=source){p.preview_frame_index=0;}
+        else if self.input_paths.get(self.active).is_some_and(|first|first!=source){p.preview_frame_index=0;}
     }
     fn enqueue(&mut self,source:PathBuf,mut preset:Preset){
         self.attach_tracks(&source,&mut preset);preset.audio_plan=self.audio.get(&source).and_then(|a|a.snapshot());
@@ -410,19 +426,24 @@ impl NwbVideoApp {
         self.queue.push(QueueTask::new(source,preset));
     }
     fn incompatible_subs(&mut self) -> bool {
+        self.conflicts(false)
+    }
+
+    fn conflicts(&mut self,one:bool)->bool{
+        let sources=if one{&self.input_paths[self.active..=self.active]}else{&self.input_paths[..]};
         if self.preset.copy_video && (self.preset.preview_enabled || (self.preset.intro_enabled && !self.preset.intro_path.is_empty()) || (self.preset.outro_enabled && !self.preset.outro_path.is_empty()) ||
-           !self.preset.watermarks.is_empty() || self.input_paths.iter().any(|path|self.edits.get(path).is_some_and(|e|e.studio.fx!=Default::default()))){
+           !self.preset.watermarks.is_empty() || sources.iter().any(|path|self.edits.get(path).is_some_and(|e|e.studio.fx!=Default::default()))){
             self.edit_warning=true;
             return true;
         }
-        if self.preset.copy_video && !self.preset.subtitles.soft && self.input_paths.iter().any(|p|self.tracks.contains_key(p)) {
+        if self.preset.copy_video && !self.preset.subtitles.soft && sources.iter().any(|p|self.tracks.contains_key(p)) {
             self.copy_warning = true;
             return true;
         }
         false
     }
     fn begin_queue_batch(&mut self) {
-        if self.incompatible_subs() {return;}
+        if self.preview_picker.is_some() || !self.scans.is_empty() || self.incompatible_subs() {return;}
         if self.input_paths.is_empty() {
             self.status = crate::settings::text("Сначала добавьте видео в список источников.").into();
             return;
@@ -437,9 +458,7 @@ impl NwbVideoApp {
         self.pending_batch_index = 0;
         self.batch_preset = Some(snapshot.clone());
         if snapshot.preview_enabled && !snapshot.copy_video {
-            self.enqueue(files[0].clone(),snapshot.clone());
             self.pending_batch = files;
-            self.pending_batch_index = 1;
             self.open_next_batch_preview();
         } else {
             for path in files { self.enqueue(path,snapshot.clone()); }
@@ -448,20 +467,20 @@ impl NwbVideoApp {
     }
 
     fn open_next_batch_preview(&mut self) {
-        if self.pending_batch_index >= self.pending_batch.len() {
-            self.pending_batch.clear();
-            self.pending_batch_index = 0;
-            self.batch_preset = None;
-            self.status = crate::settings::text("Добавление заданий в очередь завершено.").into();
-            return;
+        // Drain already chosen frames iteratively in import order, even for very large batches.
+        while let Some(path)=self.pending_batch.get(self.pending_batch_index).cloned(){
+            if self.frames.contains_key(&path) || self.input_paths.get(self.active)==Some(&path){
+                if let Some(preset)=self.batch_preset.clone(){ self.enqueue(path,preset); }
+            }else{
+                self.start_preview_picker(path,0,PreviewPurpose::Batch);
+                if self.preview_picker.is_some(){ return; }
+            }
+            self.pending_batch_index+=1;
         }
-        let path = self.pending_batch[self.pending_batch_index].clone();
-        let selected = self.frames.get(&path).copied().unwrap_or(0);
-        self.start_preview_picker(path, selected, PreviewPurpose::Batch);
-        if self.preview_picker.is_none() {
-            self.pending_batch_index += 1;
-            self.open_next_batch_preview();
-        }
+        self.pending_batch.clear();
+        self.pending_batch_index=0;
+        self.batch_preset=None;
+        self.status=crate::settings::text("Добавление заданий в очередь завершено.").into();
     }
 
     fn finish_preview(&mut self, accepted: bool, selected: usize) {
@@ -470,6 +489,7 @@ impl NwbVideoApp {
         if let Some(join) = picker.join { let _ = join.join(); }
         let _keep_cache_dir = picker.preview_dir.clone();
         if accepted { self.frames.insert(picker.source.clone(),selected.min(29)); }
+        if self.input_paths.get(self.active)!=Some(&picker.source) && picker.purpose==PreviewPurpose::Primary {return;}
         match picker.purpose {
             PreviewPurpose::Primary => {
                 if accepted {
@@ -498,23 +518,42 @@ impl NwbVideoApp {
     }
 
     fn start_queue(&mut self) {
-        if self.worker.is_some() { return; }
+        self.try_start(None);
+    }
+
+    fn try_start(&mut self,delete:Option<bool>) {
+        if self.worker.is_some() || self.preview_picker.is_some() || !self.scans.is_empty() { return; }
         if self.queue.is_empty() && self.incompatible_subs() {return;}
+        let auto_fill=self.queue.is_empty();
         self.fill_empty_queue();
         if self.queue.is_empty(){
             self.status=crate::settings::text("Сначала добавьте видео в список источников.").into();
             return;
         }
-        let pending: Vec<_> = self.queue.iter().filter(|t| t.status == "В очереди" || t.status == "Ожидает").cloned().collect();
+        // Keep failed automatic starts editable. No stale preset snapshot survives a failed check.
+        let mut pending:Vec<_>=if auto_fill{std::mem::take(&mut self.queue)}
+            else{self.queue.iter().filter(|t|jobs::pending(t)).cloned().collect()};
         if pending.is_empty() {
+            self.tab=MainTab::Queue;
             self.status = crate::settings::text("Нет заданий, ожидающих обработки.").into();
             return;
         }
         if !self.settings.experimental && pending.iter().any(|t|!t.preset.copy_video && crate::hardware::experimental(&t.preset.codec)){
             self.status=crate::settings::pick("Включите экспериментальные кодеки в настройках","Enable experimental codecs in Settings").into();return;
         }
+        if pending.iter().any(|t|t.preset.prefix.contains(['/','\\']) || t.preset.suffix.contains(['/','\\'])){
+            self.status=crate::settings::pick("Проверьте префикс и суффикс имени файла","Check the filename prefix and suffix").into();return;
+        }
         if pending.iter().any(|t|t.preset.hard_conflict()){self.copy_warning=true;return;}
         if self.auto.busy()||self.compare.busy()||pending.iter().any(|t|!t.preset.copy_video && !self.hardware.ok(&t.preset.codec,false)){self.status=crate::settings::text("Проверьте кодировщики заданий и дождитесь завершения пробы").into();return}
+        let deletes=pending.iter().filter(|t|t.preset.delete_source_after).count();
+        if deletes>0 && delete.is_none(){self.jobs.review=deletes;return;}
+        if delete==Some(false){ for t in &mut pending{t.preset.delete_source_after=false;} }
+        if auto_fill {self.queue=pending.clone();}else if delete==Some(false){
+            for t in self.queue.iter_mut().filter(|t|jobs::pending(t)){t.preset.delete_source_after=false;}
+        }
+        self.jobs.reset_search();
+        self.dirty=true;
         self.stop_estimate_and_wait();
         self.save_queue();
         self.monitor.begin(pending.len());
@@ -566,17 +605,20 @@ impl NwbVideoApp {
                 }
                 WorkerEvent::QueueFinished => {
                     self.dirty=true;
-                    self.monitor.end(self.worker.as_ref().is_none_or(|w|w.cancel.load(Ordering::Relaxed)));
+                    let drained=self.worker.as_ref().is_some_and(|w|w.finish_current.load(Ordering::Acquire));
+                    let remaining=self.queue.iter().any(jobs::pending);
+                    self.monitor.end(drained||remaining||self.worker.as_ref().is_none_or(|w|w.cancel.load(Ordering::Relaxed)));
                     if let Some(mut worker) = self.worker.take() {
                         if let Some(join) = worker.join.take() { let _ = join.join(); }
                     }
-                    self.status = crate::settings::text("Обработка очереди завершена.").into();
+                    self.status = if remaining {crate::settings::pick("Остались задания. Нажмите «Начать обработку» для продолжения.","Jobs remain. Start processing to continue.")}else{crate::settings::text("Обработка очереди завершена.")}.into();
                 }
             }
         }
     }
 
     fn invalidate_estimate(&mut self) {
+        self.estimate_checked=None;
         if let Some(request) = &self.estimate_request {
             request.cancel.store(true, Ordering::Relaxed);
         }
@@ -593,7 +635,7 @@ impl NwbVideoApp {
     }
 
     fn estimate_key(&self) -> Option<String> {
-        let source = self.input_paths.first()?;
+        let source = self.input_paths.get(self.active)?;
         let mut preset = self.preset.clone();
         // Non-encoding preferences do not invalidate a measured estimate.
         preset.name.clear();
@@ -627,8 +669,12 @@ impl NwbVideoApp {
     }
 
     fn poll_estimate(&mut self) {
-        let key = self.estimate_key();
         let active = !self.preset.copy_video && self.tab == MainTab::Convert && !self.auto.open && self.ready() && self.preview_picker.is_none();
+        if !active && self.estimate_request.is_none(){self.estimate_pending=None;return;}
+        if active && self.estimate_checked.is_some_and(|t|t.elapsed().as_millis()<180){return;}
+        self.estimate_checked=active.then(std::time::Instant::now);
+        let key=if active{self.estimate_key()}else{None};
+        if self.estimate_result.as_ref().is_some_and(|(k,_)|Some(k)!=key.as_ref()){self.estimate_result=None;}
         if let Some(request) = &self.estimate_request {
             if !active || key.as_ref() != Some(&request.key) {
                 request.cancel.store(true, Ordering::Relaxed);
@@ -660,7 +706,7 @@ impl NwbVideoApp {
             self.estimate_result = Some((key, Err(crate::settings::text("Комплект FFmpeg не найден").into())));
             return;
         };
-        let source = self.input_paths[0].clone();
+        let source = self.input_paths[self.active].clone();
         let mut preset = self.preset.clone();
         self.attach_tracks(&source,&mut preset);preset.audio_plan=self.audio.get(&source).and_then(|a|a.snapshot());
         preset.cuts=self.edits.get(&source).map(|e|e.cuts.clone()).unwrap_or_default();
@@ -679,10 +725,10 @@ impl NwbVideoApp {
     }
 
     fn estimated_size_text(&self) -> String {
-        let Some(key) = self.estimate_key() else { return crate::settings::text("Примерный размер: добавьте видео").into(); };
-        if let Some((_, result)) = self.estimate_result.as_ref().filter(|(k, _)| k == &key) {
+        if self.input_paths.is_empty() { return crate::settings::text("Примерный размер: добавьте видео").into(); };
+        if let Some((_, result)) = self.estimate_result.as_ref() {
             match result {
-                Ok(value) => crate::local_format!("Первое видео: {} × {} · около {} (исходник {}) · проба {:.0} из {:.0} сек","{nwb_part0} {} × {} {nwb_part4} {} {nwb_part6} {}{nwb_part8} {:.0} {nwb_part10} {:.0} s",[nwb_part0="First video:",nwb_part4="· about",nwb_part6="(source",nwb_part8=") · sampled",nwb_part10="of"],
+                Ok(value) => crate::local_format!("Выбранное видео: {} × {} · около {} (исходник {}) · проба {:.0} из {:.0} сек","{nwb_part0} {} × {} {nwb_part4} {} {nwb_part6} {}{nwb_part8} {:.0} {nwb_part10} {:.0} s",[nwb_part0="Selected video:",nwb_part4="· about",nwb_part6="(source",nwb_part8=") · sampled",nwb_part10="of"],
                     value.width, value.height, media::size_text(value.bytes), media::size_text(value.original_bytes),
                     value.sample_seconds, value.total_seconds),
                 Err(error) => crate::local_format!("Оценка размера не удалась: {}","{nwb_part0} {}",[nwb_part0="Size estimate failed:"], error.lines().next().unwrap_or(crate::settings::text("неизвестная ошибка"))),
@@ -707,10 +753,11 @@ impl NwbVideoApp {
             ui.label(RichText::new("NWB").strong().size(19.).color(crate::palette::current().accent));
             ui.label(RichText::new("VIDEO").strong().size(19.).color(crate::palette::ink()));
             ui.separator();
+            self.project_menu(ui);
             ui.label(RichText::new(crate::settings::text("Пресет:")).strong());
             let mut selected = self.current_preset;
             egui::ComboBox::from_id_salt("preset_selector")
-                .selected_text(self.presets.get(self.current_preset).map(|p| crate::settings::text(p.name.as_str())).unwrap_or("Стандарт"))
+                .selected_text(self.presets.get(self.current_preset).map(|p| crate::settings::text(p.name.as_str())).unwrap_or(crate::settings::pick("Из проекта","From project")))
                 .width(160.0)
                 .show_ui(ui, |ui| {
                     for (i, preset) in self.presets.iter().enumerate() {
@@ -718,9 +765,9 @@ impl NwbVideoApp {
                     }
                 });
             if selected != self.current_preset { self.change_preset(selected); }
-            if ui.button(crate::settings::text("Сохранить")).clicked() { self.save_current_preset(); }
+            if ui.add_enabled(self.current_preset<self.presets.len(),egui::Button::new(crate::settings::text("Сохранить"))).clicked() { self.save_current_preset(); }
             if ui.button(crate::settings::text("Сохранить как…")).clicked() { self.new_preset_dialog = Some(String::new()); self.preset_name_error.clear(); }
-            if ui.button(crate::settings::text("Удалить")).clicked() { self.delete_preset_confirmation = true; }
+            if ui.add_enabled(self.current_preset<self.presets.len(),egui::Button::new(crate::settings::text("Удалить"))).clicked() { self.delete_preset_confirmation = true; }
         });
         // Keep the four main actions on their own row so preset controls do
         // not squeeze them off the toolbar, even at the minimum window width.
@@ -730,7 +777,7 @@ impl NwbVideoApp {
                 self.add_files_dialog();
             }
             if ui.add(action_button(&self.toolbar_icons.folder,crate::settings::text("Добавить папку"))).clicked() && let Some(p)=FileDialog::new().pick_folder(){self.add_input_paths(vec![p]);}
-            if ui.add_enabled(self.scans.is_empty() && (self.ready() || (self.preset.copy_video && self.worker.is_none())), action_button(&self.toolbar_icons.add_queue, crate::settings::text("Добавить в очередь"))).clicked() {
+            if ui.add_enabled(self.preview_picker.is_none() && self.scans.is_empty() && (self.ready() || (self.preset.copy_video && self.worker.is_none())), action_button(&self.toolbar_icons.add_queue, crate::settings::text("Добавить в очередь"))).clicked() {
                 self.begin_queue_batch();
             }
             if ui.add_enabled(self.worker.is_none() && !self.auto.busy() && !self.compare.busy() && self.scans.is_empty() && self.preview_picker.is_none() && (self.preset.copy_video || !self.queue.is_empty() || (!self.hardware.busy() && !self.depth.busy())), action_button(&self.toolbar_icons.start_queue, crate::settings::text("Начать обработку")).fill(crate::palette::current().primary)).clicked() {
@@ -738,6 +785,12 @@ impl NwbVideoApp {
             }
             if ui.add_enabled(self.worker.is_some(), action_button(&self.toolbar_icons.stop_queue, crate::settings::text("Остановить")).fill(Color32::from_rgb(144,54,70))).clicked() {
                 self.stop_queue();
+            }
+            if let Some(worker)=&self.worker{
+                let pending=worker.finish_current.load(Ordering::Acquire);
+                if ui.selectable_label(pending,crate::settings::pick("Остановить после файла","Stop after this file")).clicked(){
+                    worker.finish_current.store(!pending,Ordering::Release);
+                }
             }
         });
     }
@@ -774,8 +827,10 @@ impl NwbVideoApp {
                         let path=self.input_paths[index].clone();
                         let selected = self.input_selected.contains(&path);
                         let label = path.file_name().unwrap_or_default().to_string_lossy().to_string();
-                        let response = ui.selectable_label(selected, label).on_hover_text(path.display().to_string());
+                        let title=if index==self.active{RichText::new(label).strong().color(crate::palette::current().accent)}else{RichText::new(label)};
+                        let response = ui.add(egui::Button::selectable(selected,title).truncate()).on_hover_text(path.display().to_string());
                         if response.clicked() {
+                            self.activate(index);
                             if ui.input(|i| i.modifiers.ctrl) {
                                 if selected { self.input_selected.remove(&path); } else { self.input_selected.insert(path.clone()); }
                             } else {
@@ -788,7 +843,7 @@ impl NwbVideoApp {
                 ui.horizontal_wrapped(|ui| {
                     if ui.button(crate::settings::text("Убрать выбранное")).clicked() { self.remove_selected_inputs(); }
                     if ui.button(crate::settings::text("Очистить список")).clicked() {
-                        self.audio.clear();self.audio_source=None;self.edits.clear(); self.tracks.clear();self.frames.clear();self.preset.preview_frame_index=0;self.preset.preview_enabled=false; self.softsubs.clear(); self.sub_source=None; self.roots.clear();self.scans.clear();self.input_paths.clear(); self.input_selected.clear(); self.estimate_cache.clear(); self.invalidate_estimate();
+                        self.audio.clear();self.active=0;self.audio_player=Default::default();self.player=Default::default();self.edits.clear(); self.tracks.clear();self.frames.clear();self.preset.preview_frame_index=0;self.preset.preview_enabled=false; self.softsubs.clear();  self.roots.clear();self.scans.clear();self.input_paths.clear();self.depth_refresh=true;self.sidecars=Default::default(); self.input_selected.clear(); self.estimate_cache.clear(); self.invalidate_estimate();
                     }
                 });
             });
@@ -798,7 +853,8 @@ impl NwbVideoApp {
                 let screen = (width * 0.41).clamp(340.0, 720.0);
                 let scale=crate::settings::font_scale(ui);
                 let left=width-screen-ui.spacing().item_spacing.x;
-                let stacked=scale>1. && left<460.*scale;
+                let stacked=left<460.*scale;
+                let screen=if stacked{width.min(720.)}else{screen};
                 let controls=if stacked {width}else{left};
                 let layout=if stacked {egui::Layout::top_down(egui::Align::Min)}else{egui::Layout::left_to_right(egui::Align::Min)};
                 ui.with_layout(layout,|ui| {
@@ -838,6 +894,12 @@ impl NwbVideoApp {
                             }
                         });
                         ui.weak(self.estimated_size_text());
+                        if let Some((_,Ok(v)))=&self.estimate_result && v.original_bytes>0{
+                            let saved=(1.-v.bytes as f64/v.original_bytes as f64)*100.;
+                            let color=if saved<0.{crate::palette::warning()}else{crate::palette::current().accent};
+                            let label=if saved<0.{crate::settings::pick("Прирост размера","Estimated size increase")}else{crate::settings::pick("Примерная экономия","Estimated savings")};
+                            ui.colored_label(color,format!("{label}  {:.1}%",saved.abs()));
+                        }
                     }); ui.end_row();
 
                     ui.colored_label(crate::palette::ink(), crate::settings::text("Сложность / preset"));
@@ -880,7 +942,8 @@ impl NwbVideoApp {
                 });
                 ui.vertical(|ui| {
                     ui.set_width(screen);
-                    self.player.show(ui, self.input_paths.last(), screen);
+                    self.player.show(ui, self.input_paths.get(self.active), screen);
+                    self.output_plan(ui);
                 });
                 });
             });
@@ -985,26 +1048,16 @@ impl NwbVideoApp {
     }
 
     fn draw_subtitles(&mut self, ui:&mut egui::Ui) {
-        if self.sub_source.as_ref().is_none_or(|p|!self.input_paths.contains(p)){
-            self.sub_source=self.input_paths.last().cloned();
-        }
-        let Some(current)=self.sub_source.clone() else{
+        let Some(current)=self.input_paths.get(self.active).cloned() else{
             self.player.pause();
             ui.label(crate::settings::text("Добавьте видео, затем выберите для него файл ASS или SRT."));
             return;
         };
-        let name=|p:&Path|p.file_name().unwrap_or_default().to_string_lossy().into_owned();
         ui.horizontal_wrapped(|ui|{
-            ui.label(crate::settings::text("Видео"));
-            egui::ComboBox::from_id_salt("sub_video").width(300.).selected_text(name(&current)).show_ui(ui,|ui|{
-                for p in &self.input_paths{
-                    let mark=if self.tracks.contains_key(p){" •"}else{""};
-                    ui.selectable_value(&mut self.sub_source,Some(p.clone()),format!("{}{mark}",name(p))).on_hover_text(p.display().to_string());
-                }
-            });
             if ui.button(crate::settings::text("Импорт ASS / SRT")).clicked() && let Some(files)=FileDialog::new().add_filter(crate::settings::text("Субтитры"),&["ass","srt"]).pick_files(){
                 for file in files { self.import_track(&current,&file); }
             }
+            self.find_sidecars(ui);
             if self.tracks.contains_key(&current) && ui.button(crate::settings::text("Убрать субтитры")).clicked(){
                 self.tracks.remove(&current);
                 self.invalidate_estimate();
@@ -1080,6 +1133,7 @@ impl NwbVideoApp {
     }
 
     fn draw_queue_tab(&mut self, ui: &mut egui::Ui) {
+        self.queue_dashboard(ui);
         ui.horizontal_wrapped(|ui| {
             if ui.add_enabled(self.worker.is_none(),egui::Button::new(crate::settings::text("Убрать выбранные из очереди"))).clicked() {
                 self.dirty=true;
@@ -1088,22 +1142,21 @@ impl NwbVideoApp {
             }
             if ui.button(crate::settings::text("Очистить завершённые")).clicked() {
                 self.dirty=true;
-                self.queue.retain(|task| !task.is_finished());
+                self.queue.retain(|task| !matches!(task.status.as_str(),"Готово"|"Пропущено"));
                 self.queue_selected.clear();
             }
             if ui.add_enabled(self.worker.is_none(),egui::Button::new(crate::settings::text("Повторить ошибки и остановленные"))).clicked(){
-                for t in &mut self.queue{
-                    if matches!(t.status.as_str(),"Ошибка"|"Остановлено"){
-                        t.id=uuid::Uuid::new_v4().simple().to_string();t.status="Ожидает".into();t.result.clear();t.progress=0;t.fps=None;
-                    }
-                }
+                for t in &mut self.queue{jobs::retry(t);}
+                self.jobs.reset_search();
                 self.queue_selected.clear();self.dirty=true;
             }
             ui.checkbox(&mut self.monitor.shutdown,crate::settings::text("Выключить ПК после успешного завершения"));
             ui.label(crate::local_format!("Заданий: {}","{nwb_part0} {}",[nwb_part0="Jobs:"], self.queue.len()));
         });
         ui.separator();
-        egui::ScrollArea::both().auto_shrink([false, false]).show(ui, |ui| {
+        let indices=self.jobs.matches(&self.queue);
+        let mut action=None;
+        egui::ScrollArea::both().auto_shrink([false, false]).show_viewport(ui, |ui,viewport| {
             let scale=crate::settings::font_scale(ui);
             let row_h=(ui.text_style_height(&egui::TextStyle::Body)+12.).max(34.);
             let widths = [44.*scale, 250., 150.*scale, 134.*scale, 200.*scale, (ui.available_width()-290.-528.*scale).max(260.*scale)];
@@ -1113,7 +1166,13 @@ impl NwbVideoApp {
                     ui.add_sized([w,26.*scale], egui::Label::new(RichText::new(title).strong()));
                 }
             });
-            for (index,task) in self.queue.iter().enumerate() {
+            let step=row_h+ui.spacing().item_spacing.y;
+            let first=((viewport.min.y/step) as usize).saturating_sub(2).min(indices.len());
+            let end=((viewport.max.y/step).ceil() as usize+2).min(indices.len());
+            ui.set_min_width(total);
+            ui.add_space(step*first as f32);
+            for &index in &indices[first..end] {
+                let task=&self.queue[index];
                 let selected = self.queue_selected.contains(&task.id);
                 let (rect,response) = ui.allocate_exact_size(egui::vec2(total,row_h),egui::Sense::click());
                 if !ui.is_rect_visible(rect){continue}
@@ -1135,6 +1194,14 @@ impl NwbVideoApp {
                 let mut play=response.double_clicked_by(egui::PointerButton::Primary);
                 let mut reveal=None;
                 response.context_menu(|ui|{
+                    use crate::settings::pick;
+                    if self.worker.is_none() {
+                        if jobs::pending(task) && ui.button(pick("Обработать первым","Process first")).clicked(){action=Some((index,true));ui.close();}
+                        if jobs::failed(task) && ui.button(pick("Повторить задание","Retry job")).clicked(){action=Some((index,false));ui.close();}
+                    }
+                    if !task.result.is_empty() && ui.button(pick("Копировать результат или ошибку","Copy result or error")).clicked(){
+                        ui.ctx().copy_text(task.result.clone());ui.close();
+                    }
                     if ui.button(crate::settings::text("Показать исходный файл")).clicked(){reveal=Some(&task.source);ui.close();}
                     if ui.add_enabled(task.output.is_some(),egui::Button::new(crate::settings::text("Показать итоговый файл"))).clicked(){reveal=task.output.as_ref();ui.close();}
                     if ui.button(crate::settings::text("Воспроизвести")).clicked(){play=true;ui.close();}
@@ -1163,8 +1230,11 @@ impl NwbVideoApp {
                     x += w + ui.spacing().item_spacing.x;
                 }
             }
+            ui.add_space(step*(indices.len()-end) as f32);
+            if indices.is_empty() && !self.queue.is_empty(){ui.weak(crate::settings::pick("Нет подходящих заданий","No matching jobs"));}
             if self.queue.is_empty() { ui.weak(crate::settings::text("Очередь пуста. Добавьте исходные видео и нажмите «Добавить в очередь».")); }
         });
+        if let Some((index,first))=action {self.update_job(index,first);}
     }
 
     fn draw_new_preset_dialog(&mut self, ctx: &egui::Context) {
@@ -1345,8 +1415,10 @@ impl eframe::App for NwbVideoApp {
                 _=>{}
             }
         }
-        self.depth.update(if self.preset.copy_source_params{&self.input_paths}else{&[]});
-        self.compare.poll(self.input_paths.last());
+        if std::mem::take(&mut self.depth_refresh){
+            self.depth.update(if self.preset.copy_source_params{&self.input_paths}else{&[]});
+        }else{self.depth.poll();}
+        self.compare.poll(self.input_paths.get(self.active));
         if self.hardware.poll() && !self.depth.allows(&self.hardware,&self.preset.codec){
             let family=self.preset.codec.split('_').next().unwrap_or("");
             if let Some(c)=crate::hardware::CODECS.into_iter().filter(|c|(!crate::hardware::experimental(c)||self.settings.experimental) && self.depth.allows(&self.hardware,c)).max_by_key(|c|c.starts_with(family)){
@@ -1359,6 +1431,9 @@ impl eframe::App for NwbVideoApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.review_project(&ctx);
+        self.review_sidecars(&ctx);
+        self.review_deletion(&ctx);
         if self.edit_warning {
             egui::Modal::new(egui::Id::unique("edit-copy")).show(&ctx,|ui|{
                 ui.set_max_width(405.);
@@ -1397,13 +1472,13 @@ impl eframe::App for NwbVideoApp {
         if !videos.is_empty(){self.add_input_paths(videos);}
         if !subs.is_empty(){
             self.tab=MainTab::Subtitles;
-            if let Some(src)=self.sub_source.clone().filter(|p|self.input_paths.contains(p)).or_else(||self.input_paths.last().cloned()){
+            if let Some(src)=self.input_paths.get(self.active).cloned(){
                 for file in subs {self.import_track(&src,&file);}
             }else{self.status=crate::settings::text("Выберите видео и импортируйте один файл субтитров.").into();}
         }
 
         if self.auto.open {
-          if let Some(path)=self.input_paths.last().cloned(){
+          if let Some(path)=self.input_paths.get(self.active).cloned(){
            let mut p=self.preset.clone();self.attach_tracks(&path,&mut p);p.audio_plan=self.audio.get(&path).and_then(|a|a.snapshot());
            if let Some(e)=self.edits.get(&path){p.cuts=e.cuts.clone();p.fx=e.studio.fx.clone();}
            let ready=self.ready();
@@ -1454,6 +1529,10 @@ impl eframe::App for NwbVideoApp {
             ui.horizontal(|ui| {
                 ui.colored_label(crate::palette::current().accent,concat!("NWB VIDEO ", env!("CARGO_PKG_VERSION")));
                 if self.worker.is_some() && let Some(task)=self.queue.iter().find(|t|t.status=="Обработка"){
+                    if ui.available_width()>660.{
+                        ui.label(self.monitor.eta());
+                        ui.strong(task.fps.map(|v|format!("{v:.1} fps")).unwrap_or_default());
+                    }
                     let value=crate::interface::motion(ui,egui::Id::unique(("footer-progress",&task.id)),task.progress as f32/100.,self.settings.reduce_motion);
                     ui.add(egui::ProgressBar::new(value).desired_width(128.).fill(crate::palette::current().selected).text(format!("{}%",task.progress)));
                 }
@@ -1468,7 +1547,7 @@ impl eframe::App for NwbVideoApp {
                 if crate::interface::tab(ui,self.tab==MainTab::Subtitles,crate::settings::text("Субтитры"),self.settings.reduce_motion){self.tab=MainTab::Subtitles;}
                 if crate::interface::tab(ui,self.tab==MainTab::Edit,crate::settings::text("Редактирование"),self.settings.reduce_motion){self.tab=MainTab::Edit;}
                 if crate::interface::tab(ui,self.tab==MainTab::Compare,crate::settings::text("Сравнение"),self.settings.reduce_motion) && self.tab!=MainTab::Compare{
-                    self.stop_estimate_and_wait();self.compare.poll(self.input_paths.last());
+                    self.stop_estimate_and_wait();self.compare.poll(self.input_paths.get(self.active));
                     if matches!(self.tab,MainTab::Convert|MainTab::Edit){self.compare.enter(self.player.cursor());}
                     self.tab=MainTab::Compare;
                 }
@@ -1477,6 +1556,7 @@ impl eframe::App for NwbVideoApp {
 
             });
             ui.separator();
+            if !matches!(self.tab,MainTab::Queue|MainTab::Stats){self.source_bar(ui);}
             if self.tab!=MainTab::Audio{self.audio_player.pause();}
             if self.tab!=MainTab::Compare{self.compare.pause();}
             if self.tab!=MainTab::Edit{self.player.set_skips(&[]);self.player.effects(Default::default());}
@@ -1491,13 +1571,8 @@ impl eframe::App for NwbVideoApp {
                 MainTab::Convert => self.draw_convert_tab(ui),
                 MainTab::Audio=>{
                     self.player.pause();
-                    if self.audio_source.as_ref().is_none_or(|x|!self.input_paths.contains(x)){self.audio_source=self.input_paths.last().cloned();}
-                    if let Some(src)=self.audio_source.as_mut(){
+                    if let Some(src)=self.input_paths.get(self.active){
                         let mut settings=|ui:&mut egui::Ui,player:&mut crate::player::Player|{
-                            egui::ComboBox::from_id_salt("audio_source").width(ui.available_width().min(440.)).truncate()
-                                .selected_text(src.file_name().unwrap_or_default().to_string_lossy()).show_ui(ui,|ui|{
-                                for path in &self.input_paths{ui.selectable_value(src,path.clone(),path.display().to_string());}
-                            });
                             self.audio.entry(src.clone()).or_default().ui(ui,src,player);
                             src.clone()
                         };
@@ -1506,14 +1581,14 @@ impl eframe::App for NwbVideoApp {
                 }
                 MainTab::Subtitles => self.draw_subtitles(ui),
                 MainTab::Edit => {
-                    if let Some(path)=self.input_paths.last().cloned(){
-                        ui.label(RichText::new(path.file_name().unwrap_or_default().to_string_lossy()).strong()).on_hover_text(path.display().to_string());
+                    if let Some(path)=self.input_paths.get(self.active).cloned(){
+
                         let editor=self.edits.entry(path.clone()).or_default();
                         let before=(editor.cuts.clone(),editor.studio.fx.clone());
                         egui::ScrollArea::vertical().id_salt("edit_scroll").show(ui,|ui|editor.ui(ui,&mut self.player,&path));
                         let changed=before!=(editor.cuts.clone(),editor.studio.fx.clone());
                         let split=std::mem::take(&mut editor.studio.split);
-                        if split {
+                        if split && self.worker.is_none() {
                             let split_fx=editor.studio.fx.clone();let split_cuts=editor.cuts.clone();
                             let dur=self.player.cursor().1;
                             let mut bounds=vec![0.];bounds.extend_from_slice(&editor.studio.marks);bounds.push(dur);
@@ -1531,6 +1606,7 @@ impl eframe::App for NwbVideoApp {
                             }
                             self.status=crate::local_format!("В очередь добавлено частей: {added}","{nwb_part0} {added}",[nwb_part0="Parts added to queue:"]);
                         }
+                        if split && self.worker.is_some(){self.status=crate::settings::text("Нельзя добавлять задания во время обработки очереди.").into();}
                         if changed{self.invalidate_estimate();}
                     }else{self.player.pause();ui.label(crate::settings::text("Добавьте видео для редактирования."));}
                 },
@@ -1545,7 +1621,7 @@ impl eframe::App for NwbVideoApp {
                 MainTab::Queue => { self.player.pause(); self.draw_queue_tab(ui); },
             }
             };
-            if scale>1. && ui.available_height()<min_h {
+            if ui.available_height()<min_h {
                 egui::ScrollArea::vertical().id_salt("large_text_content").show(ui,|ui|{
                     ui.set_height(min_h);
                     draw_content(ui);

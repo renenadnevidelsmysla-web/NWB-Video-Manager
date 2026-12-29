@@ -1,0 +1,89 @@
+name: NWB 10.0.0
+on:
+  push:
+    branches: ['release/10.0.0']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo +1.95.0 build --release --locked
+          if ($LASTEXITCODE) { exit 1 }
+          Invoke-WebRequest "https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/download/v6.2.3/NWB_VIDEO_6_2_3_Portable_x64.zip" -OutFile old.zip
+          if ((Get-FileHash old.zip).Hash -ne '3a814b75d1be58b5b0cac50c488979bd913658b77edc6bfe5c9afa55f9eb0d35') { throw 'Portable hash mismatch' }
+          Expand-Archive old.zip old
+          $dir = (Get-ChildItem old -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          if (!(Test-Path "$dir/nwb-video.exe")) { throw "Missing application" }
+          Copy-Item target/release/nwb-video.exe "$dir/nwb-video.exe" -Force
+          & "$dir/ffmpeg.exe" -version
+          if ($LASTEXITCODE) { exit 1 }
+          if (!(Get-Command makensis -ErrorAction SilentlyContinue)) {
+            if (!(Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) { choco install nsis -y }
+            $env:PATH += ';C:\Program Files (x86)\NSIS'
+          }
+          python packaging/windows.py "$dir"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          if-no-files-found: error
+          path: |
+            packaging/NWB_VIDEO_10_0_0_*.zip
+            packaging/NWB_VIDEO_10_0_0_*.exe
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          file=NWB_VIDEO_6_2_3_Linux_x86_64.tar.gz
+          curl -fsSL --retry 3 "https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/download/v6.2.3/$file" -o old.tgz
+          echo "be17f76dcc3efc81c239597ef442bc1f6fa8acd7e7fe82a805ab59da832a64bb  old.tgz" | sha256sum -c -
+          mkdir -p old target/release
+          tar xzf old.tgz -C old --strip-components=1
+          mv old/runtime .
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libwayland-dev libffi-dev ffmpeg fonts-dejavu-core
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo +1.95.0 test --locked --features eframe/x11
+          cargo +1.95.0 build --locked --release --features eframe/x11
+          curl -fsSL --retry 3 https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-28-13-27/ffmpeg-N-131011-gd65878e7c9-linux64-gpl.tar.xz -o pack.tar.xz
+          NWB_PACK="$PWD/pack.tar.xz" cargo +1.95.0 test --locked --features eframe/x11 -- --ignored verify_unpack
+          mkdir extended
+          tar xf pack.tar.xz --strip-components=2 -C extended --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
+          PATH="$PWD/extended:$PATH" cargo +1.95.0 test --locked --features eframe/x11 -- --ignored smart:: automatic_search quick_applies_optimal_cq_without_resizing subtitle_opacity_frames
+          bash packaging/package-linux.sh
+          export PATH="$PWD/NWB_VIDEO_10_0_0_Linux_x86_64:$PATH"
+          timeout -k 10 180 cargo +1.95.0 test --locked --features eframe/x11 -- --ignored ffmpeg_v4_timeline_samples_smoke embedded_roundtrip preview_tracks_and_limiter bars_wave finish_current_leaves_rest_pending
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: NWB_VIDEO_10_0_0_Linux_x86_64.tar.gz
+  publish:
+    needs: [windows, package]
+    if: github.ref == 'refs/heads/release/10.0.0'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd dist
+          sha256sum NWB_VIDEO_10_0_0_{Linux_x86_64.tar.gz,Setup_x64.exe,Portable_x64.zip} > NWB_VIDEO_10_0_0_SHA256.txt
+          gh release create v10.0.0 --target "$GITHUB_SHA" --title "NWB Video Manager 10.0.0" --notes-file ../packaging/notes-1000.md NWB_VIDEO_10_0_0_*

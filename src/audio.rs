@@ -196,6 +196,11 @@ pub fn layout(ui:&mut egui::Ui,player:&mut Player,settings:impl FnOnce(&mut egui
 }
 
 impl Panel {
+    pub fn restore(rows:Vec<Track>,mix:bool)->Self{
+        let mut panel=Self{rows,mix,initialized:true,changed:true,..Default::default()};
+        panel.repair();
+        panel
+    }
     pub fn snapshot(&self) -> Option<Vec<Track>> {
         (self.changed || self.mix)
             .then(|| self.rows.iter().filter(|r| r.enabled).cloned().map(|mut r|{r.mix=self.mix;r}).collect())

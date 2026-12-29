@@ -2,7 +2,7 @@
 <img src="assets/icons/heart.png" width="92" height="92" alt="">
 <h1>NWB Video Manager</h1>
 <p><strong>GPU-accelerated video compression, editing, audio tracks, and subtitles</strong></p>
-<p>6.4.1 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (beta) &nbsp; · &nbsp; Rust + FFmpeg</p>
+<p>10.0.0 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (beta) &nbsp; · &nbsp; Rust + FFmpeg</p>
 <p>
 <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases"><strong>Download the application</strong></a>
 &nbsp; · &nbsp; <a href="#start">Quick Start</a>
@@ -14,6 +14,10 @@
 ---
 
 **NWB Video Manager** helps you compress any number of videos at your preferred quality level, prepare gaming clips, or add audio tracks and subtitles to movies. Before processing, you can compare different quality settings using a sample clip. If you are only changing the audio or adding toggleable subtitles, the original video can be preserved without re-encoding.
+
+## Version 10.0
+
+Save an editing session as a local `.nwb` project, switch the active clip across tabs, undo individual edits and match subtitles to a folder of videos. Search the queue or stop after the current file. See [the guide](README_EN.md) for shortcuts and project contents.
 
 ## Which version to download
 

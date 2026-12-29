@@ -438,18 +438,19 @@ fn make_preview_frame(fx:&crate::studio::Fx,ffmpeg: &Path, source: &Path, info: 
     bail!("{}",crate::local_format!("Не удалось извлечь выбранный кадр превью.\n{last_error}","{nwb_part0}\n{last_error}",[nwb_part0="Could not extract preview frame."]))
 }
 
+pub fn output_plan(source:&Path,preset:&Preset)->(PathBuf,String){
+    let parent=source.parent().unwrap_or_else(||Path::new("."));
+    let dir=if preset.save_to_source_folder {parent.to_owned()}
+        else if !preset.output_dir.trim().is_empty(){PathBuf::from(preset.output_dir.trim())}
+        else {parent.join("NWB VIDEO")};
+    let stem=source.file_stem().and_then(OsStr::to_str).unwrap_or("video");
+    (dir,format!("{}{}{}",preset.prefix,stem,preset.suffix))
+}
+
 pub fn build_output_path(source: &Path, preset: &Preset) -> Result<PathBuf> {
-    let parent = source.parent().unwrap_or_else(|| Path::new("."));
-    let target_dir = if preset.save_to_source_folder {
-        parent.to_path_buf()
-    } else if !preset.output_dir.trim().is_empty() {
-        PathBuf::from(preset.output_dir.trim())
-    } else {
-        parent.join("NWB VIDEO")
-    };
+    let (target_dir,name)=output_plan(source,preset);
+    anyhow::ensure!(!name.contains(['/', '\\']) && !name.is_empty(),"{}",crate::settings::pick("Проверьте префикс и суффикс имени файла","Check the filename prefix and suffix"));
     fs::create_dir_all(&target_dir).with_context(|| crate::local_format!("Не удалось создать папку {}","{nwb_part0} {}",[nwb_part0="Cannot create folder"], target_dir.display()))?;
-    let stem = source.file_stem().and_then(OsStr::to_str).unwrap_or("video");
-    let name = format!("{}{}{}", preset.prefix, stem, preset.suffix);
     let original = source.canonicalize().unwrap_or_else(|_| source.to_path_buf());
     let ext = "mp4";
     let mut candidate = target_dir.join(format!("{name}.{ext}"));

@@ -13,8 +13,31 @@ use std::{
     time::{Duration, Instant},
 };
 
+pub(crate) fn shortcuts(ui:&egui::Ui)->bool {
+    ui.is_enabled() && !ui.ctx().egui_wants_keyboard_input() &&
+        ui.memory(|m| m.is_above_modal_layer(ui.layer_id())) && !egui::Popup::is_any_open(ui.ctx())
+}
+
+#[derive(Default)]
+struct ProbeCache {
+    entry: Mutex<Option<(PathBuf,u64,std::time::SystemTime,Arc<MediaInfo>)>>,
+}
+impl ProbeCache {
+    fn get(&self,source:&std::path::Path,probe:&std::path::Path,stop:&AtomicBool)->Result<Arc<MediaInfo>>{
+        let stamp=source.metadata().ok().and_then(|m|Some((m.len(),m.modified().ok()?)));
+        if let Some((size,time))=stamp && let Some((p,n,t,info))=&*self.entry.lock().unwrap()
+            && p==source && size==*n && time==*t {return Ok(info.clone());}
+        let info=Arc::new(probe_media_interruptible(source,probe,Some(stop))?);
+        if let Some((size,time))=stamp && !stop.load(Ordering::Acquire){
+            *self.entry.lock().unwrap()=Some((source.to_owned(),size,time,info.clone()));
+        }
+        Ok(info)
+    }
+}
+
 #[derive(Default)]
 struct Display {
+    summary:Arc<String>,
     source_fps:f64,
     jump: Option<f64>,
     chapters:Arc<Vec<(f64,String)>>,
@@ -29,6 +52,7 @@ struct Display {
 // A single replaceable frame keeps memory bounded if the UI stalls.
 #[derive(Default)]
 struct Session {
+    probe:Arc<ProbeCache>,
     audition:Vec<crate::audio::Track>,
     fx:crate::studio::Fx,
     skips: Mutex<Vec<crate::edit::Span>>,
@@ -156,7 +180,7 @@ fn decode(
 ) -> Result<()> {
     let exe = find_ffmpeg().context(crate::settings::text("Нет FFmpeg"))?;
     let probe = find_ffprobe(Some(&exe)).context(crate::settings::text("Нет ffprobe"))?;
-    let info = probe_media_interruptible(&path, &probe, Some(&s.stop))?;
+    let info=s.probe.get(&path,&probe,&s.stop)?;
     let fx=&s.fx;
     let (w, h) = if *fx!=Default::default(){
         let (a,b)=fx.geometry(&info);let k=(960./a).min(540./b);
@@ -181,6 +205,7 @@ fn decode(
     let duration = info.video_duration;
     {
         let mut d = s.display.lock().unwrap();
+        d.summary=Arc::new(format!("{} × {}   ·   {:.2} fps   ·   {}   ·   {}",info.width,info.height,info.fps,info.video_codec.to_uppercase(),info.pix_fmt));
         d.chapters=Arc::new(info.chapters.clone());d.source_fps=info.fps;d.duration = duration;
         d.audio = info.has_audio()||!s.audition.is_empty();
     }
@@ -354,6 +379,8 @@ fn decode(
 
 #[derive(Default)]
 pub struct Player {
+    probe:Arc<ProbeCache>,
+    summary:Arc<String>,
     audition:Vec<crate::audio::Track>,
     fx:crate::studio::Fx,
     pub source_fps:f64,
@@ -451,7 +478,7 @@ impl Player {
         let Some(path) = self.source.clone() else {
             return;
         };
-        let s = Arc::new(Session{audition:self.audition.clone(),fx:self.fx.clone(),..Default::default()});
+        let s = Arc::new(Session{probe:self.probe.clone(),audition:self.audition.clone(),fx:self.fx.clone(),..Default::default()});
         s.volume
             .store(self.volume.unwrap_or(100), Ordering::Relaxed);
         *s.skips.lock().unwrap() = self.skips.clone();
@@ -524,6 +551,7 @@ impl Player {
         if let Some(s) = self.session.clone() {
             let mut d = s.display.lock().unwrap();
             if d.duration > 0. {
+                self.summary=d.summary.clone();
                 self.chapters=d.chapters.clone();self.duration = d.duration;self.source_fps=d.source_fps;
             }
             self.audio = d.audio;
@@ -618,6 +646,21 @@ impl Player {
                 egui::Color32::GRAY,
             );
         }
+        let keys=shortcuts(ui) && path.is_some() && self.duration>0. && self.drag.is_none();
+        let ctx=ui.ctx().clone();
+        let pressed=|key| keys && ctx.input_mut(|i|i.consume_key(egui::Modifiers::NONE,key));
+        if keys {
+            for (key,step) in [(egui::Key::ArrowLeft,-5.),(egui::Key::ArrowRight,5.)]{
+                if pressed(key){self.jump(self.pos+step);}
+            }
+            for (key,step) in [(egui::Key::Comma,-1.),(egui::Key::Period,1.)]{
+                if pressed(key){
+                    let fps=self.source_fps.max(1.);
+                    self.pause();
+                    self.jump(((self.pos*fps).round()+step)/fps);
+                }
+            }
+        }
         let mut seek = self.drag.unwrap_or(self.pos);
         ui.scope(|ui| {
             ui.spacing_mut().slider_width = width;
@@ -628,6 +671,11 @@ impl Player {
             for (start,_) in self.chapters.iter(){
                 let x=bar.rect.left()+bar.rect.width()*(*start/self.duration.max(0.001)).clamp(0.,1.) as f32;
                 ui.painter().vline(x,bar.rect.bottom()-5.0..=bar.rect.bottom(),egui::Stroke::new(2.,crate::palette::ink()));
+            }
+            if self.duration>0. && bar.hovered() && let Some(p)=bar.hover_pos(){
+                let t=((p.x-bar.rect.left())/bar.rect.width()).clamp(0.,1.) as f64*self.duration;
+                let title=self.chapters.iter().rev().find(|(start,_)|*start<=t).map_or("",|(_,title)|title.as_str());
+                bar.clone().on_hover_text(format!("{}  {title}",crate::edit::stamp(t)));
             }
             if bar.changed() {
                 self.drag = Some(seek);
@@ -647,7 +695,7 @@ impl Player {
                         crate::settings::text("Играть")
                     })
                     .clicked()
-                    || (self.reference.is_none() && response.clicked()))
+                    || pressed(egui::Key::Space) || (self.reference.is_none() && response.clicked()))
             {
                 if self.playing {
                     self.pause();
@@ -668,14 +716,17 @@ impl Player {
                         crate::settings::text("Вкл. звук")
                     }),
                 )
-                .clicked()
+                .clicked() || (self.audio && pressed(egui::Key::M))
             {
                 self.audible = !self.audible;
                 if self.playing {
                     self.start();
                 }
             }
-            ui.monospace(format!("{} / {}", time(seek), time(self.duration)));
+            ui.monospace(format!("{} / {}", time(seek), time(self.duration))).on_hover_text(crate::settings::pick(
+                "Пробел — пауза · ← → — 5 с · , . — кадр · M — звук",
+                "Space — play / pause · ← → — 5 s · , . — step · M — mute"));
+
             if !self.chapters.is_empty(){
                 let mut target=None;
                 ui.menu_button(crate::settings::pick("Главы","Chapters"),|ui|{
@@ -704,6 +755,9 @@ impl Player {
                 }
             }
         });
+        if !self.summary.is_empty() && self.reference.is_none(){
+            ui.add(egui::Label::new(egui::RichText::new(self.summary.as_str()).small().color(crate::palette::current().accent)).truncate()).on_hover_text(self.summary.as_str());
+        }
         if !self.status.is_empty() {
             ui.weak(&self.status);
         }

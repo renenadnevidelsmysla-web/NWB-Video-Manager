@@ -81,6 +81,28 @@ struct Data {
     wave: Vec<f32>,
     bars: [u32; 4],
 }
+// The bundled LGPL runtime omits cropdetect. Measure the unpadded frame,
+// ignoring isolated compression artifacts and fades to black. Never upscale
+// during analysis, and keep the preview buffer below 640 x 640 RGB pixels.
+fn sample_borders(frame:&image::RgbImage,w:u32,h:u32)->Option<[u32;4]>{
+    let (a,b)=frame.dimensions();
+    let mut cols=vec![0u32;a as usize];
+    let mut rows=vec![0u32;b as usize];
+    for (x,y,p) in frame.enumerate_pixels(){
+        if p.0.iter().any(|&v|v>18){cols[x as usize]+=1;rows[y as usize]+=1;}
+    }
+    let edges=|levels:&[u32],other:u32,length:u32|->Option<(u32,u32)>{
+        let first=levels.iter().position(|&n|n>other/100)?;
+        let last=levels.iter().rposition(|&n|n>other/100)?;
+        if last-first+1<=levels.len()/3{return None;}
+        let scale=|v:usize| ((v as u64*length as u64/levels.len() as u64) as u32)&!1;
+        Some((scale(first),scale(levels.len()-1-last)))
+    };
+    let (l,r)=edges(&cols,b,w)?;
+    let (t,d)=edges(&rows,a,h)?;
+    Some([l,r,t,d])
+}
+
 fn analyze(path: &Path) -> Result<Data> {
     let exe = media::find_ffmpeg().context(crate::settings::text("Нет FFmpeg"))?;
     let info = media::probe_media(
@@ -90,14 +112,35 @@ fn analyze(path: &Path) -> Result<Data> {
     let mut frames = vec![];
     let mut bars = [u32::MAX; 4];
     let (w, h) = pixels(&info);
+    let factor=(640./w.max(h).max(1) as f64).min(1.);
+    let (sw,sh)=((w as f64*factor).round().max(1.) as u32,(h as f64*factor).round().max(1.) as u32);
+    let fallback=format!("scale={sw}:{sh}:flags=neighbor,format=rgb24");
+    let mut native=true;
     for i in 0..10 {
         let t = (i as f64 + 0.35) * info.video_duration / 10.;
-        let out=hidden_command(&exe).args(["-nostdin","-v","info","-ss",&format!("{t:.6}"),"-i"]).arg(path)
- .args(["-an","-vf","cropdetect=24:2:0:skip=0,scale=128:72:force_original_aspect_ratio=decrease,pad=128:72:(ow-iw)/2:(oh-ih)/2,format=rgb24","-frames:v","1","-c:v","rawvideo","-threads","1","-f","rawvideo","-"]).output()?;
-        ensure!(
-            out.status.success(),
-            crate::settings::text("Для ленты нужен FFmpeg 4.5 с cropdetect")
-        );
+        let fetch=|filter:&str|hidden_command(&exe).args(["-nostdin","-v","info","-ss",&format!("{t:.6}"),"-i"]).arg(path)
+            .args(["-an","-vf",filter,"-frames:v","1","-c:v","rawvideo","-threads","1","-f","rawvideo","-"]).output();
+        let mut out=if native {fetch("cropdetect=24:2:0:skip=0,scale=128:72:force_original_aspect_ratio=decrease,pad=128:72:(ow-iw)/2:(oh-ih)/2,format=rgb24")?}else{fetch(&fallback)?};
+        if native && !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("cropdetect"){
+            native=false;
+            out=fetch(&fallback)?;
+        }
+        ensure!(out.status.success(),"{}",String::from_utf8_lossy(&out.stderr).lines().rev().take(4).collect::<Vec<_>>().join(" "));
+        if !native {
+            let mut canvas=image::RgbImage::new(128,72);
+            if let Some(frame)=image::RgbImage::from_raw(sw,sh,out.stdout){
+                if let Some(measured)=sample_borders(&frame,w,h){
+                    for (dst,n) in bars.iter_mut().zip(measured){*dst=(*dst).min(n);}
+                }
+                let scale=(128./sw as f64).min(72./sh as f64);
+                let a=(sw as f64*scale).round().clamp(1.,128.) as u32;
+                let b=(sh as f64*scale).round().clamp(1.,72.) as u32;
+                let thumb=image::imageops::thumbnail(&frame,a,b);
+                image::imageops::replace(&mut canvas,&thumb,((128-a)/2) as i64,((72-b)/2) as i64);
+            }
+            frames.extend(canvas.into_raw());
+            continue;
+        }
         let log = String::from_utf8_lossy(&out.stderr);
         if let Some((_, crop)) = log.rsplit_once("crop=") {
             let v: Vec<u32> = crop
@@ -407,4 +450,12 @@ let dir=tempfile::tempdir().unwrap();let path=dir.path().join("input.mp4");
 let exe=media::find_ffmpeg().unwrap();
 assert!(hidden_command(&exe).args(["-v","error","-f","lavfi","-i","testsrc2=size=320x160:rate=25,pad=320:224:0:32","-f","lavfi","-i","sine","-t","2","-c:v","mpeg4","-c:a","aac"]).arg(&path).status().unwrap().success());
 let d=analyze(&path).unwrap();assert_eq!(d.frames.len(),128*72*3*10);assert!(d.wave.iter().any(|a|*a>0.01));assert_eq!(d.bars,[0,0,32,32]);
+}
+
+#[test]
+fn detect_letterbox_and_ignore_black_frames(){
+    let mut image=image::RgbImage::new(128,72);
+    assert_eq!(sample_borders(&image,1280,720),None);
+    for y in 8..64 {for x in 2..126 {image.put_pixel(x,y,image::Rgb([100,100,100]));}}
+    assert_eq!(sample_borders(&image,1280,720),Some([20,20,80,80]));
 }

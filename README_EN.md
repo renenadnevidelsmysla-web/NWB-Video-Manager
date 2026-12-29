@@ -1,4 +1,12 @@
-# NWB Video Manager 6.4.1 — User guide
+# NWB Video Manager 10.0.0 — User guide
+
+## New in 10.0
+
+- **Project** saves a local `.nwb` file with **Ctrl+S** and opens it with **Ctrl+O**. It contains paths, export settings, applied subtitles, audio adjustments, cuts, split marks, visual effects and cover choices. Keep your video, audio, font and intro/outro files. The project does not embed those files, undo history, unsaved text drafts or the job queue. Its size limit is 128 MB. Open trusted files only. You can locate moved source videos before replacing the workspace. Deleting originals is disabled on project load.
+- Select a file once to use it across Conversion, Audio, Subtitles, Editing, Comparison and automatic quality. The search box accepts file or folder names. **Queue this video only** adds one job. Regular batch actions keep import order. The output card shows the planned destination. An existing name gets a number at export.
+- **Editing** supports undo and redo for the last 64 changes per video. Press **I** and **O** to set the range. **Keep only selection** retains earlier cuts inside that range. Use **Ctrl+Z** and **Ctrl+Y** to reverse or restore changes. In the player, **Space** toggles playback, **M** toggles sound, the arrows seek five seconds and comma or period step one nominal frame.
+- **Find subtitles for all videos** scans adjacent files and shows matches for review. For `clip.mp4`, names such as `clip.srt`, `clip.ru.ass` and `clip.en.sdh.srt` work. Exact matches take priority. Duplicate video stems in the same folder are skipped.
+- **Queue** filters by status and searches paths, presets and messages. Right-click a job to move it to the front, copy the result or retry a failed job. **Stop after this file** finishes the current job and leaves the rest ready to resume with **Start processing**. Clearing completed jobs preserves failures. Review deletion at launch. Shared inputs are kept within a run.
 
 ## Installation and first launch
 
@@ -85,7 +93,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Editing
 
-1. The editor follows the last added clip. Set start and end on the original timeline, then cut unwanted material. Frame stepping pauses playback and uses nominal FPS. Variable frame rate makes the step approximate.
+1. The editor follows the active video selected above the tabs’ content. Set start and end on the original timeline, then cut unwanted material. Frame stepping pauses playback and uses nominal FPS. Variable frame rate makes the step approximate.
 2. Build thumbnails and the waveform to see ten previews and the first audio track. Click the strip to seek. Check automatic black-bar detection and adjust crop edges manually. Edges round to even coordinates.
 3. Cropping precedes rotation and mirroring. Main clip speed ranges from 0.5× to 2× and audio follows it. Speed changes and joins re-encode sound. Scene markers remain tied to source time.
 4. To split, place markers and add parts to the queue. Click a marker time to remove it. Jobs use _part01, _part02 and so on. Cuts are preserved, empty parts skipped and enabled intros applied to each part. Avoid adding the whole clip again.
@@ -94,7 +102,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v6.4.1/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v10.0.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

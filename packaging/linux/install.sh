@@ -19,6 +19,7 @@ if (( bundled )); then
 fi
 install -m755 nwb-video check-gpu.sh uninstall.sh "$dir/"
 install -m644 heart.png README_EN.txt README_RU.txt "$dir/"
+if [[ -f README_EN.md && -f README_RU.md ]]; then install -m644 README_EN.md README_RU.md "$dir/"; fi
 install -m644 licenses/*.txt "$dir/licenses/"
 cat >"$menu/nwb-video.desktop" <<DESKTOP
 [Desktop Entry]

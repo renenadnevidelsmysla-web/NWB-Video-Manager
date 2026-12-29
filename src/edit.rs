@@ -58,7 +58,18 @@ pub fn stamp(t: f64) -> String {
         ms % 1000
     )
 }
+#[derive(Clone,PartialEq)]
+struct Snapshot {
+    cuts:Vec<Span>,
+    marks:Vec<f64>,
+    fx:crate::studio::Fx,
+    selection:(Option<f64>,Option<f64>),
+}
+
 pub struct Editor {
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    dragging:bool,
     pub studio:crate::studio::Studio,
     pub cuts: Vec<Span>,
     start: Option<f64>,
@@ -69,7 +80,7 @@ pub struct Editor {
 impl Default for Editor {
     fn default() -> Self {
         Self {
-            studio:Default::default(),cuts: vec![],
+            studio:Default::default(),cuts: vec![],undo:vec![],redo:vec![],dragging:false,
             start: None,
             end: None,
             skip: true,
@@ -78,6 +89,49 @@ impl Default for Editor {
     }
 }
 impl Editor {
+    fn snapshot(&self)->Snapshot{
+        Snapshot{cuts:self.cuts.clone(),marks:self.studio.marks.clone(),fx:self.studio.fx.clone(),selection:(self.start,self.end)}
+    }
+    fn record(&mut self, before:Snapshot,dragging:bool){
+        if before.selection!=(self.start,self.end)||before.cuts!=self.cuts||before.marks!=self.studio.marks||before.fx!=self.studio.fx{
+            if !self.dragging{
+                if self.undo.len()>=64 {self.undo.remove(0);}
+                self.undo.push(before);
+            }
+            self.redo.clear();
+            self.dragging=dragging;
+        }
+        if !dragging {self.dragging=false;}
+    }
+    fn restore(&mut self,redo:bool){
+        let now=self.snapshot();
+        if let Some(state)=if redo{self.redo.pop()}else{self.undo.pop()}{
+            if redo{self.undo.push(now);}else{self.redo.push(now);}
+            self.cuts=state.cuts;
+            self.studio.marks=state.marks;
+            self.studio.fx=state.fx;
+            (self.start,self.end)=state.selection;
+            self.warning.clear();
+            self.dragging=false;
+        }
+    }
+    fn keep_only(&mut self,duration:f64,fps:f64)->Option<f64>{
+        let (a,b)=(self.start?,self.end?);
+        let mut next=self.cuts.clone();
+        if a>0.{next.push((0.,a));}
+        if b<duration{next.push((b,duration));}
+        let next=merged(next);
+        let kept=retained(&next,duration,fps.max(1.));
+        if b<=a || kept.is_empty(){
+            self.warning=crate::settings::pick("Выберите фрагмент, где остались кадры.","Select a range containing at least one remaining frame.").into();
+            return None;
+        }
+        self.cuts=next;
+        self.warning.clear();
+        self.start=None;self.end=None;
+        Some(kept[0].0)
+    }
+
     fn cut(&mut self, duration: f64) -> Option<f64> {
         let (a, b) = (self.start?, self.end?);
         if b <= a {
@@ -99,9 +153,17 @@ impl Editor {
     }
     pub fn ui(&mut self, ui: &mut egui::Ui, player: &mut Player, path: &PathBuf) {
         let height = ui.available_height().min(ui.clip_rect().height());
-        ui.horizontal_wrapped(|ui| {
+        use crate::settings::pick;
+        let keys=crate::player::shortcuts(ui);
+        ui.horizontal_wrapped(|ui|{
+            if ui.add_enabled(!self.undo.is_empty(),egui::Button::new(pick("Отменить","Undo"))).on_hover_text("Ctrl+Z").clicked()
+                || keys && ui.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::Z)){self.restore(false);}
+            if ui.add_enabled(!self.redo.is_empty(),egui::Button::new(pick("Повторить","Redo"))).on_hover_text("Ctrl+Y").clicked()
+                || keys && ui.input_mut(|i|i.consume_key(egui::Modifiers::COMMAND,egui::Key::Y)){self.restore(true);}
+            ui.separator();
             ui.checkbox(&mut self.skip, crate::settings::text("Пропускать вырезанное"));
         });
+        let before=self.snapshot();
         let width = (ui.available_width() - 355.)
             .min(((height - 190.) * 16. / 9.).max(400.))
             .max(340.);
@@ -160,14 +222,15 @@ impl Editor {
                 let (pos, dur) = player.cursor();
                 ui.heading(crate::settings::text("Фрагмент"));
                 ui.add_enabled_ui(dur > 0., |ui| {
-                    for (title, mark) in [
-                        (crate::settings::text("Задать начало"), &mut self.start),
-                        (crate::settings::text("Задать конец"), &mut self.end),
+                    for (title, mark, key) in [
+                        (crate::settings::text("Задать начало"), &mut self.start,egui::Key::I),
+                        (crate::settings::text("Задать конец"), &mut self.end,egui::Key::O),
                     ] {
                         ui.horizontal(|ui| {
                             if ui
                                 .add_sized([145., 34.], egui::Button::new(title))
-                                .clicked()
+                                .on_hover_text(key.name())
+                                .clicked() || dur>0. && keys && ui.input_mut(|i|i.consume_key(egui::Modifiers::NONE,key))
                             {
                                 *mark = Some(pos);
                                 self.warning.clear();
@@ -200,6 +263,9 @@ impl Editor {
                     {
                         player.jump(b);
                     }
+                    if ui.add_enabled(self.start.is_some() && self.end.is_some(),
+                        egui::Button::new(pick("Оставить только выделенное","Keep only selection"))).clicked()
+                        && let Some(t)=self.keep_only(dur,player.source_fps) {player.jump(t);}
                 });
                 if !self.warning.is_empty() {
                     ui.colored_label(crate::palette::warning(), &self.warning);
@@ -235,6 +301,7 @@ impl Editor {
             });
         });
         self.studio.ui(ui,path,player);
+        self.record(before,ui.input(|i|i.pointer.primary_down()));
     }
 }
 
@@ -284,4 +351,29 @@ fn editor_layout_and_marks(){
             assert!(out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==name && t.pos.x+t.galley.size().x<width)), "{name} {width}");
         }
     }
+}
+
+#[test]
+fn keep_selection_undo_redo_and_branch(){
+    let mut e=Editor::default();
+    e.cuts.push((3.,4.));
+    e.start=Some(2.);e.end=Some(6.);
+    let before=e.snapshot();
+    assert_eq!(e.keep_only(9.,30.),Some(2.));
+    e.record(before,false);
+    assert_eq!(retained(&e.cuts,9.,30.),[(2.,3.),(4.,6.)]);
+    e.restore(false);
+    assert_eq!(e.cuts,[(3.,4.)]);
+    assert_eq!(e.start,Some(2.));
+    e.restore(true);e.restore(false);
+    for i in 1..=12{
+        let before=e.snapshot();e.studio.fx.crop[0]=i*2;e.record(before,i!=12);
+    }
+    assert!(e.redo.is_empty());
+    assert_eq!(e.undo.len(),1);
+    e.restore(false);
+    assert_eq!(e.studio.fx.crop[0],0);
+    e.start=Some(3.);e.end=Some(3.5);
+    assert!(e.keep_only(9.,30.).is_none());
+    assert_eq!(e.cuts,[(3.,4.)]);
 }

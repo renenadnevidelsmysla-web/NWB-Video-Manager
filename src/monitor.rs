@@ -112,7 +112,7 @@ impl Monitor {
             }
         }
     }
-    fn eta(&self) -> String {
+    pub fn eta(&self) -> String {
         let Some(start) = self.start else {
             return crate::settings::text("Очередь остановлена").into();
         };

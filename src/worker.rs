@@ -21,6 +21,7 @@ pub enum WorkerEvent {
 
 pub struct WorkerHandle {
     pub cancel: Arc<AtomicBool>,
+    pub finish_current: Arc<AtomicBool>,
     pub join: Option<JoinHandle<()>>,
 }
 
@@ -31,20 +32,25 @@ impl WorkerHandle {
 }
 
 pub fn start_worker(
-    tasks: Vec<QueueTask>,
+    mut tasks: Vec<QueueTask>,
     sender: mpsc::Sender<WorkerEvent>,
     dir: PathBuf,
 ) -> WorkerHandle {
     let cancel = Arc::new(AtomicBool::new(false));
     let cancel_thread = Arc::clone(&cancel);
+    let finish_current=Arc::new(AtomicBool::new(false));
+    let drain=finish_current.clone();
     let join = thread::spawn(move || {
+        let mut verified=std::collections::HashSet::new();
+        let shared=protect_shared_inputs(&mut tasks);
 
         let mut completed: std::collections::HashMap<_, _> = Record::read(&dir)
             .into_iter()
             .filter(|r| r.output.is_some())
             .map(|r| (r.key, r))
             .collect();
-        for mut task in tasks {
+        for (index,mut task) in tasks.into_iter().enumerate() {
+            if index>0 && drain.load(Ordering::Acquire){break;}
             task.preset.prepare_copy();
             let ffmpeg=crate::media::engine(&task.preset);
             let ffprobe=find_ffprobe(ffmpeg.as_deref());
@@ -80,7 +86,18 @@ pub fn start_worker(
                     anyhow::bail!("Пропущено")
                 }
                 if task.preset.hard_conflict() { anyhow::bail!("{}", crate::models::Preset::copy_error()); }
-                if !task.preset.copy_video { encoder_available(&ffmpeg, &task.preset.codec)?; }
+                for path in input_files(&task) {
+                    if !path.is_file() {
+                        anyhow::bail!("{} {}",crate::settings::pick("Файл недоступен","File unavailable"),path.display());
+                    }
+                }
+                if !task.preset.copy_video {
+                    let key=(ffmpeg.clone(),task.preset.codec.clone());
+                    if !verified.contains(&key){
+                        encoder_available(ffmpeg,&task.preset.codec)?;
+                        verified.insert(key);
+                    }
+                }
                 let original_meta = std::fs::metadata(&task.source)?;
                 let original_bytes = original_meta.len();
                 let original_modified = original_meta.modified()?;
@@ -197,6 +214,9 @@ pub fn start_worker(
                             .push_str(crate::settings::text(" (исходник сохранён: изменён или совпадает с результатом)"));
                     }
                 }
+                if shared.contains(&task.id) {
+                    status.push_str(crate::settings::pick(" · исходник используется повторно и сохранён"," · shared source kept"));
+                }
                 Ok((output, status))
             })();
             let mut r = Record {
@@ -242,8 +262,59 @@ pub fn start_worker(
     });
     WorkerHandle {
         cancel,
+        finish_current,
         join: Some(join),
     }
+}
+
+fn input_files(task:&QueueTask) -> Vec<&std::path::Path> {
+    let p=&task.preset;
+    let mut files=vec![task.source.as_path()];
+    files.extend(p.fx.join.iter().map(|f| f.as_path()));
+    if p.intro_enabled && !p.intro_path.trim().is_empty(){files.push(p.intro_path.as_ref());}
+    // An outro with a duration threshold may be unused. Only protect it from deletion.
+    if p.outro_enabled && !p.outro_min_duration_enabled && !p.outro_path.trim().is_empty(){files.push(p.outro_path.as_ref());}
+    files.extend(p.audio_plan.iter().flatten().filter(|t|t.enabled).filter_map(|t|t.file.as_deref()));
+    files
+}
+
+fn protect_shared_inputs(tasks:&mut [QueueTask])->std::collections::HashSet<String>{
+    let mut protected=std::collections::HashSet::new();
+    if !tasks.iter().any(|t| t.preset.delete_source_after){return protected;}
+    let identity=|p:&std::path::Path| p.canonicalize().unwrap_or_else(|_|p.to_owned());
+    let mut seen=std::collections::HashSet::new();
+    let mut shared=std::collections::HashSet::new();
+    for task in tasks.iter(){
+        let mut paths=input_files(task);
+        let p=&task.preset;
+        if p.outro_enabled && p.outro_min_duration_enabled && !p.outro_path.is_empty(){paths.push(p.outro_path.as_ref());}
+        for path in paths{
+            let key=identity(path);
+            if !seen.insert(key.clone()){ shared.insert(key); }
+        }
+    }
+    for task in tasks{
+        if task.preset.delete_source_after && shared.contains(&identity(&task.source)){
+            task.preset.delete_source_after=false;
+            protected.insert(task.id.clone());
+        }
+    }
+    protected
+}
+
+#[test]
+fn shared_sources_are_kept_even_for_join_and_conditional_outro(){
+    let mut tasks:Vec<_>=["a","a","b","c","d","e"].into_iter().map(|p|{
+        let mut t=QueueTask::new(p.into(),Default::default());
+        t.preset.delete_source_after=true;t
+    }).collect();
+    tasks[5].preset.fx.join.push("b".into());
+    tasks[5].preset.outro_enabled=true;
+    tasks[5].preset.outro_min_duration_enabled=true;
+    tasks[5].preset.outro_path="c".into();
+    assert_eq!(protect_shared_inputs(&mut tasks).len(),4);
+    assert!(tasks[..4].iter().all(|t|!t.preset.delete_source_after));
+    assert!(tasks[4].preset.delete_source_after);
 }
 
 fn require_smaller(original: u64, candidate: u64, estimated: bool) -> anyhow::Result<()> {
@@ -303,4 +374,34 @@ mod tests {
             assert!(require_smaller(100, 0, estimate).is_err());
         }
     }
+}
+
+#[test]
+#[ignore = "runs the bundled FFmpeg and ffprobe"]
+fn finish_current_leaves_rest_pending() -> anyhow::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("input.mp4");
+    let ffmpeg = crate::media::find_ffmpeg().unwrap();
+    assert!(crate::media::hidden_command(&ffmpeg)
+        .args(["-v","error","-f","lavfi","-i","testsrc2=size=160x96:rate=25","-t","2","-c:v","mpeg4"])
+        .arg(&path).status()?.success());
+    let mut preset=crate::models::Preset::default();
+    preset.copy_video=true;
+    let jobs:Vec<_>=(0..3).map(|_|QueueTask::new(path.clone(),preset.clone())).collect();
+    crate::batch::save(dir.path(),&jobs)?;
+    let (tx,rx)=mpsc::channel();
+    let mut worker=start_worker(jobs,tx,dir.path().to_owned());
+    worker.finish_current.store(true,Ordering::Release);
+    worker.join.take().unwrap().join().unwrap();
+    let results=Record::read(dir.path());
+    assert_eq!(results.len(),1);
+    assert_eq!(results[0].status,"Готово","{}",results[0].message);
+    assert!(path.exists());
+    assert!(results[0].output.as_ref().unwrap().is_file());
+    assert!(matches!(rx.try_iter().last(),Some(WorkerEvent::QueueFinished)));
+    let restored=crate::batch::load(dir.path(),&results)?;
+    assert_eq!(restored[0].status,"Готово");
+    assert_eq!(restored[1].status,"Ожидает");
+    assert_eq!(restored[2].status,"Ожидает");
+    Ok(())
 }
