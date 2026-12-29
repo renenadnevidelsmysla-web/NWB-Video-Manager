@@ -65,13 +65,23 @@ enum Event {
 #[derive(Default)]
 pub struct Auto {
     pub open: bool,
+    pub status: String,
+    pub matched: std::collections::HashMap<String,u8>,
+    pub attempted: String,
     quick_requested:bool, quick_running:bool,
     goal: Goal,
     rows: Vec<Row>,
     key: String,
     rx: Option<mpsc::Receiver<Event>>,
     stop: Arc<AtomicBool>,
-    status: String,
+}
+pub fn signature(path:&Path,p:&Preset)->String{
+    format!("{path:?}|{:?}",(&p.codec,&p.nvenc_preset,p.improve,p.weighted,p.copy_source_params,&p.resolution_mode,p.width,p.height,&p.fps_mode,p.fps,p.anime))
+}
+pub fn optimal(path:&Path,p:&Preset,stop:&AtomicBool)->Result<u8>{
+    let (tx,_)=mpsc::channel();
+    let rows=search(path.to_owned(),p.clone(),Goal::default(),&tx,stop)?;
+    rows.iter().find(|r|r.pass).map(|r|r.p.cq).context(crate::settings::pick("Автоподбор не достиг цели. Укажите CQ вручную.","Auto quality target not reached. Choose CQ manually."))
 }
 impl Drop for Auto {
     fn drop(&mut self) {
@@ -242,7 +252,18 @@ fn search(
 }
 impl Auto {
     fn result_key(&self,path:&Path,p:&Preset)->String{
+        if p.auto_cq{return signature(path,p);}
         format!("{path:?}{:?}{:?}{:?}{:?}{:?}",self.goal,(&p.fx,&p.audio_plan),p.cuts,p.track.as_ref().map(Arc::as_ptr),serde_json::to_string(p))
+    }
+    pub fn estimate(&self)->Option<media::SizeEstimate>{
+        self.rows.first().filter(|r|r.pass).map(|r|r.estimate.clone())
+    }
+    pub fn close(&mut self){
+        self.open=false;
+        self.quick_requested=false;
+        self.quick_running=false;
+        self.attempted.clear();
+        self.stop.store(true,Ordering::Relaxed);
     }
     pub fn quick(&mut self){
         self.open=true;
@@ -281,15 +302,16 @@ impl Auto {
     }
     pub fn ui(
         &mut self,
-        ctx: &egui::Context,
+        ui: &mut egui::Ui,
         path: &Path,
         p: &Preset,
         ready: bool,
     ) -> Option<Preset> {
         let mut automatic=false;
         let mut apply = None;
-        let mut open = self.open;
-        egui::Window::new(egui::RichText::new(crate::settings::text("Автоподбор качества")).color(crate::palette::ink())).open(&mut open).default_width(650.).resizable(true).show(ctx,|ui|{
+        let compact=p.auto_cq;
+        ui.scope(|ui|{
+ if !compact{
  ui.visuals_mut().override_text_color = Some(crate::palette::ink()); ui.strong(path.file_name().unwrap_or_default().to_string_lossy());
  ui.add_enabled_ui(!self.busy() && !self.quick_requested,|ui|{
  ui.horizontal_wrapped(|ui|{ui.selectable_value(&mut self.goal.resize,false,crate::settings::text("Только CQ"));ui.selectable_value(&mut self.goal.resize,true,crate::settings::text("CQ и разрешение до 480p"));});
@@ -305,10 +327,11 @@ impl Auto {
  });
  ui.label(crate::cq::hint());
  ui.label(crate::settings::text("Расчёт веса по прикидкам, не точный показатель"));
+ }
  let key=self.result_key(path,p);
  if self.key!=key{if !self.rows.is_empty(){self.status.clear();} self.rows.clear();if self.busy(){self.stop.store(true,Ordering::Relaxed);}}
  if self.busy(){ui.horizontal(|ui|{ui.spinner();if ui.button(crate::settings::text("Отменить")).clicked(){self.stop.store(true,Ordering::Relaxed);}});}
- else if (self.quick_requested && ready) || ui.add_enabled(ready,egui::Button::new(crate::settings::text("Подобрать"))).clicked(){
+ else if (self.quick_requested && ready) || (!compact && ui.add_enabled(ready,egui::Button::new(crate::settings::text("Подобрать"))).clicked()){
  self.quick_running=std::mem::take(&mut self.quick_requested);
  self.key=key;self.rows.clear();self.stop=Arc::default();let stop=self.stop.clone();
  let goal=self.goal;let p=p.clone();let path=path.to_owned();let(tx,rx)=mpsc::channel();self.rx=Some(rx);
@@ -324,6 +347,7 @@ impl Auto {
         self.status=format!("{} CQ {}",crate::settings::pick("Авто применило","Auto applied"),self.rows[i].p.cq);
     }
  }
+ if compact{return;}
  for(i,r)in self.rows.iter().enumerate(){ui.horizontal_wrapped(|ui|{
  let e=&r.estimate;
  ui.label(format!("{} × {}   CQ {}   ≈ {}   {:+.1}%",e.width,e.height,r.p.cq,media::size_text(e.bytes),100.*(e.bytes as f64/e.original_bytes.max(1) as f64-1.)));
@@ -337,7 +361,7 @@ impl Auto {
             updated.resolution_mode=chosen.resolution_mode.clone();
             self.key=self.result_key(path,&updated);
         }
-        self.open = open && (automatic || apply.is_none());
+        self.open = automatic || apply.is_none();
         if !self.open {self.quick_requested=false;self.quick_running=false;
             self.stop.store(true, Ordering::Relaxed);
         }
@@ -379,7 +403,7 @@ fn quick_applies_optimal_cq_without_resizing(){
     let path=dir.path().join("quick.mp4");
     let exe=media::find_ffmpeg().unwrap();
     assert!(hidden_command(&exe).args(["-v","error","-f","lavfi","-i","testsrc2=size=512x640:rate=12","-t","1","-c:v","mpeg4"]).arg(&path).status().unwrap().success());
-    let p=Preset{codec:"libx264".into(),..Default::default()};
+    let p=Preset{codec:"libx264".into(),auto_cq:true,..Default::default()};
     let mut auto=Auto::default();
     auto.goal.resize=true;
     auto.goal.mode=3;
@@ -390,8 +414,8 @@ fn quick_applies_optimal_cq_without_resizing(){
     let mut choice=None;
     for _ in 0..3000 {
         auto.poll();
-        let mut output=ctx.run_ui(Default::default(),|_|{
-            if auto.open {choice=auto.ui(&ctx,&path,&p,true);}
+        let mut output=ctx.run_ui(Default::default(),|ui|{
+            if auto.open {choice=auto.ui(ui,&path,&p,true);}
         });output.textures_delta.clear();
         if !auto.open || !auto.busy(){break}
         std::thread::sleep(std::time::Duration::from_millis(20));
@@ -401,7 +425,7 @@ fn quick_applies_optimal_cq_without_resizing(){
     assert!((1..=51).contains(&chosen.cq));
     let mut updated=p.clone();
     updated.cq=chosen.cq;
-    let mut out=ctx.run_ui(Default::default(),|_|{assert!(auto.ui(&ctx,&path,&updated,true).is_none());});
+    let mut out=ctx.run_ui(Default::default(),|ui|{assert!(auto.ui(ui,&path,&updated,true).is_none());});
     out.textures_delta.clear();
     assert!(auto.open);
     assert!(!auto.rows.is_empty());

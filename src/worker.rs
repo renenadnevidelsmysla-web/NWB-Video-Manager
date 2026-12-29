@@ -101,6 +101,16 @@ pub fn start_worker(
                 let original_meta = std::fs::metadata(&task.source)?;
                 let original_bytes = original_meta.len();
                 let original_modified = original_meta.modified()?;
+                if task.preset.auto_cq && !task.preset.copy_video{
+                    let _=sender.send(WorkerEvent::TaskPhase{id:task.id.clone(),message:crate::settings::pick("Автоподбор CQ · Оптимальный","Auto CQ · Optimal").into()});
+                    task.preset.cq=crate::quality::optimal(&task.source,&task.preset,&cancel_thread)?;
+                }
+                if !task.preset.copy_video && (task.preset.fps_mode!="source" || task.preset.resolution_mode!="source"){
+                    let m=crate::media::probe_media_interruptible(&task.source,ffprobe,Some(&cancel_thread))?;
+                    if crate::enhance::plan(&task.preset,&m)!=(1,1){
+                        let _=sender.send(WorkerEvent::TaskPhase{id:task.id.clone(),message:crate::settings::pick("Нейрообработка · Video2X","AI processing · Video2X").into()});
+                    }
+                }
                 if task.preset.mass_compression {
                     let _ = sender.send(WorkerEvent::TaskPhase {
                         id: task.id.clone(),

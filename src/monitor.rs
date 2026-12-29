@@ -86,7 +86,7 @@ impl Monitor {
             let left = deadline.saturating_duration_since(Instant::now());
             egui::Window::new(crate::settings::text("Очередь завершена"))
                 .collapsible(false)
-                .resizable(false)
+                .resizable(true).vscroll(true).default_size([330.,95.])
                 .show(ctx, |ui| {
                     ui.label(crate::local_format!("Выключение компьютера через {} с","{nwb_part0} {} s",[nwb_part0="Shutting down in"],
                         left.as_secs() + 1

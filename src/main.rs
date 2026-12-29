@@ -23,6 +23,7 @@ mod edit;
 mod media;
 mod smart;
 mod extended;
+mod enhance;
 mod models;
 mod worker;
 mod performance;

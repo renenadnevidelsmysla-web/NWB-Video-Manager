@@ -1,10 +1,19 @@
-# NWB Video Manager 10.0.1 — User guide
+# NWB Video Manager 11.0.0 — User guide
+
+## New in 11.0.0
+
+- **Auto · Optimal** starts in Conversion when you import a video with the default preset. It tests CQ at the selected resolution. Moving the CQ slider takes manual control. Use **Auto quality** for size targets and other modes. In a batch, NWB measures the active clip first and analyzes remaining clips individually when they run.
+- Resolution and FPS are limited by the smallest short edge and lowest frame rate among the imported videos. **Source** preserves each file’s own values. To increase either setting, open **Settings → Upscaling and higher FPS** and download the optional [Video2X 6.4.0 package](https://github.com/k4yt3x/video2x/releases/tag/6.4.0). NWB checks the SHA-256 digest before extraction. No video is uploaded.
+- Choose **Standard** (Real-CUGAN) or **For anime** (Real-ESRGAN animevideov3) in Conversion. RIFE generates frames automatically when you request higher FPS. The models process the main video at export. Comparison samples, CQ tests and size estimates use ordinary scaling and frame conversion, so estimates can differ from the final output.
+- AI export requires Vulkan and 8-bit SDR. Use constant frame rate footage. NWB rejects inconsistent output timing. Leave room on the system temporary drive for lossless video. One minute of 1080p60 takes about 11 GB for the Windows input alone, plus enhanced frames. Long clips can take considerable time. The download requires curl and the platform’s archive and checksum tools.
+- **Improve compression** next to the encoder preset uses encoder-specific options. NVENC uses full-resolution multipass, lookahead and spatial and temporal AQ. On H.264 and HEVC you can switch from adaptive B-frames to Weighted Prediction. QSV, AMF, x264 and VP9 use their own tools. The option is disabled for VAAPI and VVC. If a driver rejects the advanced options, disable them. File size savings depend on the scene.
+- Resize the preview frame picker, hardware report and settings vertically. The thumbnail grid adjusts to the available space.
 
 ## 10.0.1 — protecting originals
 
 With deletion enabled, NWB decodes both the original and the encoded file to check for errors. This takes additional time. The final file must reopen successfully before deletion. Keep a backup of irreplaceable videos.
 
-Auto applies the optimal CQ and leaves its results open for review. The crosses remove list entries only. Completed jobs show input and output sizes, saved bytes and percentage. The summary uses the combined sizes of results matching the current filters.
+The crosses remove list entries only. Completed jobs show input and output sizes, saved bytes and percentage. The summary uses the combined sizes of results matching the current filters.
 
 ## New in 10.0
 
@@ -108,7 +117,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v10.0.1/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.0.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

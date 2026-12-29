@@ -35,6 +35,36 @@ pub fn label(c: &str) -> String {
         }
     )
 }
+pub fn extras(c:&str,weighted:bool)->Vec<&'static str>{
+    if c.ends_with("_nvenc"){
+        let mut flags=vec!["-multipass","fullres","-rc-lookahead","24","-spatial-aq","1","-temporal-aq","1"];
+        if weighted && !c.starts_with("av1"){
+            flags.extend(["-bf:v:0","0","-weighted_pred","1"]);
+        }else{
+            flags.extend(["-bf:v:0","3","-b_adapt","1"]);
+        }
+        flags
+    }else if c.ends_with("_qsv"){
+        vec!["-adaptive_i","1","-adaptive_b","1","-bf:v:0","3"]
+    }else if c.ends_with("_amf"){
+        vec!["-preanalysis","1"]
+    }else{match c{
+        "libx264"=>vec!["-x264-params","bframes=4:b-adapt=2:weightp=2:weightb=1:rc-lookahead=40:aq-mode=3"],
+        "libvpx-vp9"=>vec!["-lag-in-frames","25","-auto-alt-ref","1"],
+        _=>vec![],
+    }}
+}
+#[test]
+fn compression_tools_do_not_conflict(){
+    for c in ["h264_nvenc","hevc_nvenc","av1_nvenc"]{
+        let p=Preset{codec:c.into(),improve:true,weighted:true,..Default::default()};
+        let a=options(&p,"yuv420p");
+        assert!(a.iter().any(|s|s=="fullres"));
+        assert_eq!(a.iter().any(|s|s=="-weighted_pred"),!c.starts_with("av1"));
+        assert_eq!(a.iter().any(|s|s=="-b_adapt"),c.starts_with("av1"));
+        assert!(extras(c,false).contains(&"-b_adapt"));
+    }
+}
 pub fn options(p: &Preset, fmt: &str) -> Vec<String> {
     let c = p.codec.as_str();
     let n = (1..=7)
@@ -47,6 +77,7 @@ pub fn options(p: &Preset, fmt: &str) -> Vec<String> {
         "-pix_fmt:v:0".into(),
         fmt.into(),
     ];
+    if p.improve{a.extend(extras(c,p.weighted).into_iter().map(str::to_owned));}
     if c=="libvvenc"{a.extend(["-qp:v:0".into(),q.to_string(),"-preset:v:0".into(),((n-1)*4/6).to_string()]);return a;}
     if c=="libvpx-vp9"{a.extend(["-crf:v:0".into(),q.to_string(),"-b:v:0".into(),"0".into(),"-row-mt".into(),"1".into(),"-cpu-used".into(),(7-n).to_string()]);return a;}
     if c=="libx264"{a.extend(["-crf".into(),q.to_string(),"-preset".into(),["ultrafast","superfast","veryfast","faster","fast","medium","slow"][n-1].into()]);return a;}
@@ -337,7 +368,9 @@ mod tests {
 #[derive(Default)]
 pub struct Depth {
     paths: Vec<std::path::PathBuf>,
-    rx: Option<mpsc::Receiver<bool>>,
+    rx: Option<mpsc::Receiver<(bool,u32,f64)>>,
+    pub preserve:bool,
+    pub limit:(u32,f64),
     stop: Arc<AtomicBool>,
     ten: bool,
 }
@@ -362,18 +395,20 @@ impl Depth {
                 let Some(probe) = find_ffprobe(find_ffmpeg().as_deref()) else {
                     return;
                 };
+                let mut limits=(false,16384u32,240f64);
                 for path in list {
                     if stop.load(Ordering::Relaxed) {
                         return;
                     }
                     if let Ok(info) = probe_media_interruptible(&path, &probe, Some(&stop))
-                        && info.pix_fmt.contains("10")
                     {
-                        let _ = tx.send(true);
-                        return;
-                    }
+                        let (w,h)=info.display_dimensions();
+                        limits.0 |= info.pix_fmt.contains("10");
+                        limits.1=limits.1.min((w.min(h)/2.).round() as u32*2);
+                        limits.2=limits.2.min(info.fps);
+                    } else { limits.1=0;limits.2=0.; }
                 }
-                let _ = tx.send(false);
+                let _ = tx.send(limits);
             });
         }
         self.poll();
@@ -381,7 +416,8 @@ impl Depth {
     pub fn poll(&mut self){
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
-                Ok(ten) => {
+                Ok((ten,w,f)) => {
+                    self.limit=(w,f);
                     self.ten = ten;
                     self.rx = None
                 }
@@ -394,6 +430,6 @@ impl Depth {
         self.rx.is_some()
     }
     pub fn allows(&self, hw: &Hardware, c: &str) -> bool {
-        hw.ok(c, false) && (!self.ten || hw.ok(c, true))
+        hw.ok(c, false) && (!self.preserve || !self.ten || hw.ok(c, true))
     }
 }

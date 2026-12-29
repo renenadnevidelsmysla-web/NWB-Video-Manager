@@ -498,6 +498,7 @@ struct ClipInput {
 
 #[derive(Clone)]
 struct Timeline {
+    prepared: Option<crate::enhance::Prepared>,
     joins:Vec<(PathBuf,MediaInfo)>,
     kept: Vec<crate::edit::Span>,
     main_length:f64,
@@ -533,7 +534,7 @@ impl Timeline {
         let full_duration = preview_duration + main_length + joins.iter().map(|x|x.1.duration).sum::<f64>()
             + intro.as_ref().map_or(0.0, |(_, i)| i.duration)
             + outro.as_ref().map_or(0.0, |(_, i)| i.duration);
-        Ok(Self { joins,kept,main_length,main, intro, outro, preview_duration, full_duration })
+        Ok(Self { prepared:None,joins,kept,main_length,main, intro, outro, preview_duration, full_duration })
     }
     fn edited(&self,p:&Preset)->bool {
         self.has_extras() || !p.cuts.is_empty() || p.fx!=Default::default()
@@ -664,6 +665,19 @@ fn build_timeline_command(
             input_index+=1;
         }
     }
+    // Use the processed video only for picture data. Keep all original inputs
+    // and stream indices for audio, subtitles, chapters and metadata.
+    let mut processed=std::collections::HashMap::new();
+    if let Some(ai)=&timeline.prepared {
+        for clip in clip_inputs.iter().filter(|c|c.name=="main"){
+            if !preset.cuts.is_empty() || preset.fx.speed!=1.{
+                args.extend(["-ss".into(),format!("{:.9}",clip.origin),"-t".into(),format!("{:.9}",clip.info.duration*preset.fx.speed)]);
+            }
+            args.extend(["-i".into(),ai.file.to_string_lossy().into_owned()]);
+            processed.insert(clip.index,input_index);
+            input_index+=1;
+        }
+    }
     let splice_index=input_index;
     if splice {
         args.extend(["-f".into(),"concat".into(),"-safe".into(),"1".into(),"-i".into(),temp_dir.join("join.ffconcat").to_string_lossy().into_owned()]);
@@ -704,7 +718,23 @@ fn build_timeline_command(
         } else {
             fit_dimensions(&clip.info, width, height)
         };
-        let mut rotation_filter = clip.info.legacy_rotation_filter();if clip.name=="main"{rotation_filter.push_str(&preset.fx.filters(main_info));}
+        let mut rotation_filter = clip.info.legacy_rotation_filter();
+        if clip.name=="main"{
+            if let Some(ai)=&timeline.prepared{
+                let mut geometry=main_info.clone();
+                geometry.width*=ai.factor;
+                geometry.height*=ai.factor;
+                geometry.legacy_rotation=true;
+                let mut fx=preset.fx.clone();
+                fx.crop=fx.crop.map(|n|n.saturating_mul(ai.factor));
+                rotation_filter=geometry.legacy_rotation_filter()+&fx.filters(&geometry);
+                // RIFE emits (frames-1)*multiplier+1 frames. Extend only
+                // the last frame's display time, without stretching motion.
+                if ai.last_gap>0. && clip.origin+clip.info.duration*preset.fx.speed>=main_info.video_duration-0.001 {
+                    rotation_filter.push_str(&format!("setpts=PTS+gte(T\\,{:.9})*{:.9}/TB,",ai.end_adjust-clip.origin,ai.last_gap));
+                }
+            }else{rotation_filter.push_str(&preset.fx.filters(main_info));}
+        }
         let mut subs=String::new();
         if clip.name=="main" && !preset.subtitles.soft {
             for (i,track) in preset.imports().enumerate(){
@@ -717,7 +747,7 @@ fn build_timeline_command(
         let timing=if clip.name=="main"&&preset.fx.speed!=1.{format!(",setpts=(PTS-STARTPTS)/{},fps={fps}",preset.fx.speed)}else{String::new()};
         filter_parts.push(format!(
             "[{}:V:0]setpts=PTS-STARTPTS,{rotation_filter}scale={fit_w}:{fit_h}:flags=lanczos,setsar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,fps={fps},settb=AVTB{subs}{timing},format={output_pix_fmt}[{label}]",
-            clip.index
+            processed.get(&clip.index).copied().unwrap_or(clip.index)
         ));
     }
     if video_labels.len() == 1 {
@@ -980,7 +1010,8 @@ pub fn run_encode(
     mut progress: impl FnMut(u8, f64),
 ) -> Result<()> {
     let temp_dir = TempDir::new().context(crate::settings::text("Не удалось создать временную папку"))?;
-    let timeline = Timeline::new(source, preset, ffprobe, Some(cancel))?;
+    let mut timeline = Timeline::new(source, preset, ffprobe, Some(cancel))?;
+    timeline.prepared=crate::enhance::prepare(source,preset,&timeline.main,ffmpeg,ffprobe,temp_dir.path(),cancel)?;
     let (args, total_duration) = build_timeline_command(ffmpeg, source, preset, output, temp_dir.path(), &timeline, None, Some(cancel))?;
     if preset.copy_source_params && !timeline.main.chapters.is_empty() && timeline.edited(preset){chapters_omitted();}
     let expected=if preset.copy_video && !preset.cuts.is_empty(){
@@ -1013,7 +1044,7 @@ fn run_encode_graph(
     args: Vec<String>, total_duration: f64, output: &Path, cancel: &AtomicBool,
     mut progress: impl FnMut(u8, f64), allow_zero_copy: bool,
 ) -> Result<()> {
-    if preset.copy_video || !preset.codec.ends_with("_nvenc"){return run_encode_attempt(ffmpeg,&args,total_duration,output,cancel,&mut progress);}
+    if timeline.prepared.is_some() || preset.copy_video || !preset.codec.ends_with("_nvenc"){return run_encode_attempt(ffmpeg,&args,total_duration,output,cancel,&mut progress);}
     let mut accelerated = args.clone();
     // Input options must precede each video input. Still images stay on CPU.
     let mut i = 0;

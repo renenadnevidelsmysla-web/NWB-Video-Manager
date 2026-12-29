@@ -21,6 +21,7 @@ pub struct Settings {
     av1_started: Option<std::time::Instant>,
     pub reduce_motion: bool,
     pub experimental:bool,
+    #[serde(skip)] pub pack:crate::enhance::Pack,
     #[serde(skip)] pub download:crate::extended::Download,
     theme:crate::palette::Theme,
 
@@ -95,8 +96,8 @@ impl Settings {
             .id(egui::Id::unique("prefs_window"))
             .open(&mut visible)
             .collapsible(false)
-            .resizable(false)
-            .default_width(345.)
+            .resizable(true)
+            .default_size([345.,400.]).min_size([330.,190.])
             .vscroll(true)
             .show(ctx, |ui| {
                 ui.visuals_mut().override_text_color = Some(crate::palette::ink());
@@ -114,6 +115,7 @@ impl Settings {
                     self.help = true;
                 }
                 self.download.ui(ui);
+                self.pack.ui(ui);
                 if self.error {
                     ui.label(pick(
                         "Не удалось сохранить настройки",

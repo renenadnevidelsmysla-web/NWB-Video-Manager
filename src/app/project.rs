@@ -159,6 +159,7 @@ impl Project {
         app.softsubs.clear();
         app.estimate_cache.clear();
         app.selected_watermark = None;
+        app.auto.close();app.auto.matched.clear();
         app.preset = self.preset;
         // Project settings are a draft. Saving one must never overwrite a local preset.
         app.current_preset = app.presets.len();
@@ -203,7 +204,7 @@ impl NwbVideoApp {
     pub(super) fn project_menu(&mut self, ui: &mut egui::Ui) {
         let enabled = self.worker.is_none()
             && self.scans.is_empty()
-            && !self.auto.open
+            && !self.auto.busy()
             && !self.compare.busy()
             && self.preview_picker.is_none()
             && self.watermark_editor.is_none()
