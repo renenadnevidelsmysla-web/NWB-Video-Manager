@@ -530,7 +530,6 @@ impl Timeline {
             Some((path, info))
         } else { None };
         let (_, _, fps) = selected_output_params(preset, &main);
-        let fps = (fps * 1_000_000.0).round() / 1_000_000.0;
         let kept=crate::edit::retained(&preset.cuts,main.video_duration,fps);
         let main_length=if preset.cuts.is_empty() && preset.fx.speed==1. {main.duration}else{kept.iter().map(|(a,b)|b-a).sum::<f64>()/preset.fx.speed};
         if main_length<=0. {bail!(crate::settings::text("После вырезания не осталось кадров"))}
@@ -611,7 +610,6 @@ fn build_timeline_command(
     }
     let main_info = &timeline.main;
     let (width, height, fps) = selected_output_params(preset, main_info);
-    let fps = (fps * 1_000_000.0).round() / 1_000_000.0;
     let fps_arg=rate_arg(fps);
     let splice=preset.copy_video && !preset.cuts.is_empty();
     let ten=preset.copy_source_params && (main_info.pix_fmt.contains("10")||main_info.pix_fmt.contains("p010"));
