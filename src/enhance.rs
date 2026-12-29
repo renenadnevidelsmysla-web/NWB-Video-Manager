@@ -359,11 +359,20 @@ impl Pipeline {
         Ok(stream.into())
     }
     pub fn finish(&mut self,cancel:&AtomicBool)->Result<()>{
+        // The final FFmpeg process has already drained the stream and exited
+        // successfully. Some headless Windows CLI builds leave their console
+        // thread running after closing the muxer. Bound only this teardown.
+        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(3);
         for (name,child) in self.0.iter_mut().rev(){
             loop{
                 ensure!(!cancel.load(std::sync::atomic::Ordering::Relaxed),"Cancelled");
                 if let Some(status)=child.try_wait()? {
                     ensure!(status.success(),"Video2X {name}: {status}");
+                    break;
+                }
+                if cfg!(windows) && *name!="FFmpeg input" && std::time::Instant::now()>=deadline{
+                    child.kill()?;
+                    child.wait()?;
                     break;
                 }
                 std::thread::sleep(std::time::Duration::from_millis(50));

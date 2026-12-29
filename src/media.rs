@@ -616,7 +616,7 @@ fn build_timeline_command(
     let volume_db = preset.audio_volume_db.clamp(-20.0, 20.0);
 
     let mut args = vec!["-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into(), "-stats_period".into(), "0.5".into(), "-progress".into(), "pipe:1".into()];
-    if preset.delete_source_after {args.push("-xerror".into());}
+    if preset.delete_source_after || timeline.prepared.is_some() {args.push("-xerror".into());}
     let upload=if !preset.copy_video && preset.codec.ends_with("_vaapi"){
         args.extend(["-vaapi_device".into(),crate::hardware::va_device()]);
         ",hwupload"
