@@ -1021,7 +1021,7 @@ impl NwbVideoApp {
                     ui.colored_label(crate::palette::ink(), "FPS");
                     egui::ComboBox::from_id_salt("fps_mode").selected_text(fps_label(&self.preset.fps_mode)).show_ui(ui, |ui| {
                         for (key, label) in [("source", crate::settings::text("Как в источнике")), ("23.976", "23.976"), ("24", "24"), ("25", "25"), ("30", "30"), ("50", "50"), ("59.94", "59.94"), ("60", "60"), ("120", "120"), ("custom", crate::settings::text("Пользовательское"))] {
-                            let enabled=key=="source" || rate+0.0001>=key.parse::<f64>().unwrap_or(1.);
+                            let enabled=key=="source" || rate+0.0001>=media::effective_fps(rate,key.parse::<f64>().unwrap_or(1.));
                             if ui.add_enabled_ui(enabled,|ui|ui.selectable_value(&mut self.preset.fps_mode, key.into(), label)).inner.changed() && key=="custom" {
                                 self.preset.fps=self.preset.fps.min(rate);
                             }

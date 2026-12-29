@@ -244,7 +244,7 @@ pub fn limit(p: &mut Preset, (side, rate): (u32, f64)) -> bool {
         p.resolution_mode = "source".into();
         changed = true;
     }
-    if p.fps_mode != "source" && p.fps_mode.parse::<f64>().unwrap_or(p.fps) > rate + 0.0001 {
+    if p.fps_mode != "source" && media::effective_fps(rate,p.fps_mode.parse::<f64>().unwrap_or(p.fps)) > rate + 0.0001 {
         p.fps_mode = "source".into();
         changed = true;
     }
@@ -572,8 +572,35 @@ fn enhancement_activation(){
     }
     m.width=2160;m.height=3840;m.fps=60.;
     assert_eq!(plan(&p,&m),(1,1));
-    m.fps=29.97;p.fps=30.;
+    p.fps=30.;
+    for source in [29.97,30000./1001.,30.]{
+        m.fps=source;
+        assert_eq!(plan(&p,&m),(1,1));
+        assert_eq!(media::selected_output_params(&p,&m).2,source);
+        assert!(!limit(&mut p,(2160,source)));
+    }
+    m.fps=29.;
     assert_eq!(plan(&p,&m),(1,2));
     p.copy_video=true;
     assert_eq!(plan(&p,&m),(1,1));
+}
+
+#[test]
+#[ignore="FFmpeg with libx264"]
+fn preserve_nominal_thirty()->Result<()>{
+    let tmp=tempfile::tempdir()?;
+    let ff=media::find_ffmpeg().unwrap();
+    let probe=media::find_ffprobe(Some(&ff)).unwrap();
+    for (n,rate) in ["30000/1001","2997/100","30/1"].iter().enumerate(){
+        let src=tmp.path().join(format!("{n}.mp4"));
+        let out=tmp.path().join(format!("out{n}.mp4"));
+        ensure!(hidden_command(&ff).args(["-v","error","-f","lavfi","-i",&format!("testsrc2=size=128x72:rate={rate}"),"-frames:v","45","-c:v","libx264"]).arg(&src).status()?.success());
+        let p=Preset{codec:"libx264".into(),fps_mode:"30".into(),fps:30.,..Default::default()};
+        media::run_encode(&ff,&probe,&src,&p,&out,&AtomicBool::new(false),||{},|_,_|{})?;
+        let result=hidden_command(&probe).args(["-v","error","-select_streams","v:0","-show_entries","stream=avg_frame_rate,nb_frames","-of","json"]).arg(&out).output()?;
+        let data:serde_json::Value=serde_json::from_slice(&result.stdout)?;
+        assert_eq!(data["streams"][0]["avg_frame_rate"],*rate);
+        assert_eq!(data["streams"][0]["nb_frames"],"45");
+    }
+    Ok(())
 }

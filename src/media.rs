@@ -345,6 +345,17 @@ pub(crate) fn probe_media_interruptible(path: &Path, ffprobe: &Path, cancel: Opt
 }
 
 /// A fixed or custom resolution always refers to the shorter *displayed* side.
+// Treat the nominal 30 preset as source rate for both decimal and NTSC inputs.
+pub fn effective_fps(source:f64,target:f64)->f64{
+    let nominal=|v:f64| (v-30.).abs()<1e-8 || (v-29.97).abs()<=0.0001;
+    if nominal(source) && nominal(target){source}else{target}
+}
+fn rate_arg(f:f64)->String{
+    if (f-30000./1001.).abs()<1e-8 {"30000/1001".into()}
+    else if (f-29.97).abs()<1e-8 {"2997/100".into()}
+    else {((f*1_000_000.).round()/1_000_000.).to_string()}
+}
+
 pub fn selected_output_params(preset: &Preset, info: &MediaInfo) -> (u32, u32, f64) {
     let short_side = match preset.resolution_mode.as_str() {
         "2160p" | "3840x2160" => Some(2160),
@@ -367,7 +378,7 @@ pub fn selected_output_params(preset: &Preset, info: &MediaInfo) -> (u32, u32, f
     } else {
         (even_dimension(source_w), even_dimension(source_h))
     };
-    let fps = if preset.fps_mode == "source" { info.fps } else { preset.fps };
+    let fps = if preset.fps_mode == "source" { info.fps } else { effective_fps(info.fps,preset.fps) };
     (width, height, fps.clamp(1.0, 240.0))
 }
 
@@ -601,6 +612,7 @@ fn build_timeline_command(
     let main_info = &timeline.main;
     let (width, height, fps) = selected_output_params(preset, main_info);
     let fps = (fps * 1_000_000.0).round() / 1_000_000.0;
+    let fps_arg=rate_arg(fps);
     let splice=preset.copy_video && !preset.cuts.is_empty();
     let ten=preset.copy_source_params && (main_info.pix_fmt.contains("10")||main_info.pix_fmt.contains("p010"));
     let output_pix_fmt = if preset.codec=="libvvenc" || (crate::hardware::cpu(&preset.codec) && ten) {"yuv420p10le"} else if preset.copy_source_params && (main_info.pix_fmt.contains("10") || main_info.pix_fmt.contains("p010")) { "p010le" } else if preset.codec.ends_with("_amf") || preset.codec.ends_with("_qsv") || preset.codec.ends_with("_vaapi") {"nv12"} else { "yuv420p" };
@@ -625,7 +637,7 @@ fn build_timeline_command(
     let mut input_index = 0usize;
 
     if let Some(preview) = &preview_path {
-        args.extend(["-loop".into(), "1".into(), "-framerate".into(), format!("{fps}"), "-t".into(), format!("{preview_duration:.9}"), "-i".into(), preview.to_string_lossy().to_string()]);
+        args.extend(["-loop".into(), "1".into(), "-framerate".into(), fps_arg.clone(), "-t".into(), format!("{preview_duration:.9}"), "-i".into(), preview.to_string_lossy().to_string()]);
         // The still was already normalized to the main picture geometry.
         clip_inputs.push(ClipInput { origin:0., name: "preview".into(), index: input_index, info: MediaInfo { duration: preview_duration, width, height, fps, ..Default::default() } });
         input_index += 1;
@@ -743,9 +755,9 @@ fn build_timeline_command(
                 subs.push_str(&track.filter(&dir,&preset.subtitles,main_span,clip.origin)?);
             }
         }
-        let timing=if clip.name=="main"&&preset.fx.speed!=1.{format!(",setpts=(PTS-STARTPTS)/{},fps={fps}",preset.fx.speed)}else{String::new()};
+        let timing=if clip.name=="main"&&preset.fx.speed!=1.{format!(",setpts=(PTS-STARTPTS)/{},fps={fps_arg}",preset.fx.speed)}else{String::new()};
         filter_parts.push(format!(
-            "[{}setpts=PTS-STARTPTS,{rotation_filter}scale={fit_w}:{fit_h}:flags=lanczos,setsar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,fps={fps},settb=AVTB{subs}{timing},format={output_pix_fmt}[{label}]",
+            "[{}setpts=PTS-STARTPTS,{rotation_filter}scale={fit_w}:{fit_h}:flags=lanczos,setsar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,fps={fps_arg},settb=AVTB{subs}{timing},format={output_pix_fmt}[{label}]",
             picture
         ));
     }
@@ -893,7 +905,7 @@ fn build_timeline_command(
         }
     } else {
     args.extend(crate::hardware::options(preset,output_pix_fmt));
-    args.extend(["-r:v:0".into(),format!("{fps}")]);
+    args.extend(["-r:v:0".into(),fps_arg.clone()]);
     for (field, option) in [
         (&main_info.color_primaries, "-color_primaries:v:0"),
         (&main_info.color_transfer, "-color_trc:v:0"),
@@ -1086,7 +1098,8 @@ fn run_encode_graph(
             let mut parts = graph.split(';');
             let _ = parts.next(); let _ = parts.next(); let _ = parts.next();
             let rest = parts.collect::<Vec<_>>().join(";");
-            let first = format!("[0:V:0]setpts=PTS-STARTPTS,scale_cuda={w}:{h}:format={format}:interp_algo=lanczos,setsar=1,fps={fps:.6},settb=AVTB[vout]");
+            let fps_arg=rate_arg(fps);
+            let first = format!("[0:V:0]setpts=PTS-STARTPTS,scale_cuda={w}:{h}:format={format}:interp_algo=lanczos,setsar=1,fps={fps_arg},settb=AVTB[vout]");
             accelerated[pos+1] = if rest.is_empty() { first } else { format!("{first};{rest}") };
         }
         if let Some(pos) = accelerated.iter().position(|a| a == "-pix_fmt:v:0") { accelerated.drain(pos..pos+2); }

@@ -2,7 +2,7 @@
 <img src="assets/icons/heart.png" width="92" height="92" alt="">
 <h1>NWB Video Manager</h1>
 <p><strong>GPU-accelerated video compression, editing, audio tracks, and subtitles</strong></p>
-<p>11.0.4 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (beta) &nbsp; · &nbsp; Rust + FFmpeg</p>
+<p>11.0.5 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (beta) &nbsp; · &nbsp; Rust + FFmpeg</p>
 <p>
 <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases"><strong>Download the application</strong></a>
 &nbsp; · &nbsp; <a href="#start">Quick Start</a>

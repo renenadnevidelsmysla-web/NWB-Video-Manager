@@ -1,6 +1,6 @@
 #!/bin/bash
 set -euo pipefail
-out=NWB_VIDEO_11_0_4_Linux_x86_64
+out=NWB_VIDEO_11_0_5_Linux_x86_64
 mkdir -p "$out/licenses"
 cp -a runtime "$out/"
 cp packaging/linux/* assets/icons/heart.png target/release/nwb-video "$out/"
