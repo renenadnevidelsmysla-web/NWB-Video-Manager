@@ -16,9 +16,20 @@ if ($LASTEXITCODE) {throw 'Mesa extraction'}
 $env:VK_DRIVER_FILES = (Resolve-Path 'mesa/x64/lvp_icd.x86_64.json').Path
 $env:VK_ICD_FILENAMES = $env:VK_DRIVER_FILES
 $env:PATH = "$PWD/mesa/x64;$env:PATH"
+# Elevated Windows runners ignore Vulkan driver environment variables.
+# Register only the test ICD on the disposable GitHub runner.
+if ($env:GITHUB_ACTIONS -ne 'true') { throw 'Requires hosted Windows runner' }
+$key = 'HKLM:\SOFTWARE\Khronos\Vulkan\Drivers'
+if (!(Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+New-ItemProperty -Path $key -Name $env:VK_DRIVER_FILES -PropertyType DWord -Value 0 | Out-Null
+try {
+$env:VK_LOADER_DEBUG = 'error,warn'
 & "$root/video2x.exe" -l
 if ($LASTEXITCODE) {throw 'Vulkan unavailable'}
 New-Item -ItemType Directory -Force target/debug/deps | Out-Null
 Copy-Item "$dir/*.dll","$dir/ffmpeg.exe","$dir/ffprobe.exe" target/debug/deps
 cargo +1.95.0 test --locked -- --ignored enhance_export --nocapture
 if ($LASTEXITCODE) { throw 'Video2X stream export failed' }
+} finally {
+    Remove-ItemProperty -Path $key -Name $env:VK_DRIVER_FILES
+}

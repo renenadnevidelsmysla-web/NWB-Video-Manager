@@ -6,6 +6,19 @@ on:
 permissions:
   contents: read
 jobs:
+  video2x:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          Invoke-WebRequest "https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/download/v6.2.3/NWB_VIDEO_6_2_3_Portable_x64.zip" -OutFile old.zip
+          if ((Get-FileHash old.zip).Hash -ne '3a814b75d1be58b5b0cac50c488979bd913658b77edc6bfe5c9afa55f9eb0d35') { throw 'Portable hash mismatch' }
+          Expand-Archive old.zip old
+          $dir = (Get-ChildItem old -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          if (!(Test-Path "$dir/nwb-video.exe")) { throw "Missing application" }
+          & ./packaging/test-video2x.ps1
   windows:
     runs-on: windows-2022
     steps:
@@ -29,7 +42,7 @@ jobs:
           }
           python packaging/windows.py "$dir"
           if ($LASTEXITCODE) { exit 1 }
-          & ./packaging/test-video2x.ps1
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows
@@ -66,7 +79,7 @@ jobs:
           name: linux
           path: NWB_VIDEO_11_0_3_Linux_x86_64.tar.gz
   publish:
-    needs: [windows, package]
+    needs: [windows, package, video2x]
     if: github.ref == 'refs/heads/release/11.0.3'
     runs-on: ubuntu-24.04
     permissions:
