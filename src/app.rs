@@ -1029,20 +1029,37 @@ impl NwbVideoApp {
                     }); ui.end_row();
                     ui.colored_label(crate::palette::ink(), crate::settings::text("Свой FPS"));
                     ui.add_enabled(self.preset.fps_mode == "custom", egui::DragValue::new(&mut self.preset.fps).range(1.0..=rate.max(1.)).clamp_existing_to_range(false).speed(0.1).max_decimals(3)); ui.end_row();
-                    if ai {
-                        ui.label(crate::settings::pick("Апскейлер","Upscaler"));
-                        ui.horizontal_wrapped(|ui|{
-                            ui.selectable_value(&mut self.preset.anime,false,crate::settings::pick("Стандартное","Standard"));
-                            ui.selectable_value(&mut self.preset.anime,true,crate::settings::pick("Для аниме","For anime"));
-                            ui.weak("RIFE · Auto");
-                        });ui.end_row();
+                    if self.preset.fps_mode!="source" && self.preset.fps_mode!="custom" {
+                        self.preset.fps=self.preset.fps_mode.parse().unwrap_or(30.);
+                    }
+                    if ai && !self.depth_refresh && (self.preset.resolution_mode!="source" || self.preset.fps_mode!="source"){
+                        let mut counts=[0usize;2];
+                        let mut p=self.preset.clone();
+                        for (path,info) in self.input_paths.iter().zip(&self.depth.sources){
+                            let Some(info)=info else{continue};
+                            p.fx=self.edits.get(path).map(|e|e.studio.fx.clone()).unwrap_or_default();
+                            let (scale,rate)=crate::enhance::plan(&p,info);
+                            counts[0]+=usize::from(scale>1);
+                            counts[1]+=usize::from(rate>1);
+                        }
+                        let total=self.input_paths.len();
+                        let warning=|count:usize, label:&str| if total>1{format!("{label} · {count}/{total}")}else{label.to_owned()};
+                        if counts[0]>0{
+                            ui.colored_label(crate::enhance::red(),warning(counts[0],crate::settings::pick("Апскейл","Upscaling")));
+                            ui.horizontal_wrapped(|ui|{
+                                ui.selectable_value(&mut self.preset.anime,false,crate::settings::pick("Стандартное","Standard"));
+                                ui.selectable_value(&mut self.preset.anime,true,crate::settings::pick("Для аниме","For anime"));
+                            });ui.end_row();
+                        }
+                        if counts[1]>0{
+                            ui.label("FPS");
+                            ui.colored_label(crate::enhance::red(),warning(counts[1],crate::settings::pick("Интерполяция кадров · RIFE","Frame interpolation · RIFE")));
+                            ui.end_row();
+                        }
                     }
                 });
-                ui.weak(if self.settings.pack.installed {
-                    crate::settings::pick("Нейрообработка только при экспорте · SDR 8 бит · пробы без ИИ","AI runs on export only · 8-bit SDR · samples exclude AI")
-                }else{crate::settings::pick("Для увеличения разрешения и FPS скачайте модели в настройках.","Download models in Settings to upscale or increase FPS.")});
-                if self.preset.fps_mode != "source" && self.preset.fps_mode != "custom" {
-                    self.preset.fps = self.preset.fps_mode.parse::<f64>().unwrap_or(30.0);
+                if !self.settings.pack.installed{
+                    ui.weak(crate::settings::pick("Для увеличения разрешения и FPS скачайте модели в настройках.","Download models in Settings to upscale or increase FPS."));
                 }
                 }
                 });
@@ -1347,7 +1364,7 @@ impl NwbVideoApp {
                         painter.rect_filled(bar,5.,if crate::palette::ink()!=Color32::WHITE {crate::palette::current().selected} else if task.progress==100 {crate::palette::current().primary} else {crate::palette::current().selected});
                     }
                     painter.text(cell.left_center()+egui::vec2(if i==0{31.}else{6.},0.), egui::Align2::LEFT_CENTER,value,
-                        egui::TextStyle::Body.resolve(ui.style()),ui.visuals().text_color());
+                        egui::TextStyle::Body.resolve(ui.style()),if i==6 && task.result.starts_with("Video2X · "){crate::enhance::red()}else{ui.visuals().text_color()});
                     x += w + ui.spacing().item_spacing.x;
                 }
             }

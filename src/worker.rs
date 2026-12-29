@@ -105,11 +105,10 @@ pub fn start_worker(
                     let _=sender.send(WorkerEvent::TaskPhase{id:task.id.clone(),message:crate::settings::pick("Автоподбор CQ","Auto CQ").into()});
                     task.preset.cq=crate::quality::optimal(&task.source,&task.preset,&cancel_thread)?;
                 }
+                let mut enhancement=None;
                 if !task.preset.copy_video && (task.preset.fps_mode!="source" || task.preset.resolution_mode!="source"){
                     let m=crate::media::probe_media_interruptible(&task.source,ffprobe,Some(&cancel_thread))?;
-                    if crate::enhance::plan(&task.preset,&m)!=(1,1){
-                        let _=sender.send(WorkerEvent::TaskPhase{id:task.id.clone(),message:crate::settings::pick("Нейрообработка · Video2X","AI processing · Video2X").into()});
-                    }
+                    enhancement=crate::enhance::notice(crate::enhance::plan(&task.preset,&m));
                 }
                 if task.preset.mass_compression {
                     let _ = sender.send(WorkerEvent::TaskPhase {
@@ -147,7 +146,7 @@ pub fn start_worker(
                     .into_temp_path();
                 let _ = sender.send(WorkerEvent::TaskPhase {
                     id: task.id.clone(),
-                    message: if task.preset.copy_video {crate::settings::pick("Копирование видео…","Copying video…").into()} else {crate::settings::text("Кодирование…").into()},
+                    message: if let Some(label)=enhancement{format!("Video2X · {label}")}else if task.preset.copy_video {crate::settings::pick("Копирование видео…","Copying video…").into()} else {crate::settings::text("Кодирование…").into()},
                 });
                 run_encode(
                     &ffmpeg,
@@ -240,6 +239,7 @@ pub fn start_worker(
                 if shared.contains(&task.id) {
                     status.push_str(crate::settings::pick(" · исходник используется повторно и сохранён"," · shared source kept"));
                 }
+                if let Some(label)=enhancement{status=format!("Video2X · {label} · {status}");}
                 Ok((output, status))
             })();
             let mut r = Record {

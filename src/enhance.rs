@@ -544,3 +544,36 @@ fn verify_model_install() -> Result<()> {
     ensure!(complete(&root));
     Ok(())
 }
+
+pub fn red()->egui::Color32{
+    if crate::palette::ink()==egui::Color32::WHITE {
+        egui::Color32::from_rgb(255,111,111)
+    }else{
+        egui::Color32::from_rgb(180,23,35)
+    }
+}
+pub fn notice((scale,rate):(u32,u32))->Option<&'static str>{
+    match (scale>1,rate>1){
+        (true,true)=>Some(pick("Апскейл + интерполяция","Upscaling + interpolation")),
+        (true,false)=>Some(pick("Апскейл","Upscaling")),
+        (false,true)=>Some(pick("Интерполяция кадров","Frame interpolation")),
+        _=>None,
+    }
+}
+#[test]
+fn enhancement_activation(){
+    let mut m=MediaInfo{width:1080,height:1920,fps:30.,..Default::default()};
+    let mut p=Preset::default();
+    for (mode,fps,want) in [("source",30.,(1,1)),("720p",24.,(1,1)),("1080p",30.,(1,1)),
+        ("1080p",60.,(1,2)),("2160p",30.,(2,1)),("2160p",60.,(2,2))]{
+        p.resolution_mode=mode.into();p.fps_mode="custom".into();p.fps=fps;
+        assert_eq!(plan(&p,&m),want);
+        assert_eq!(notice(want).is_some(),want!=(1,1));
+    }
+    m.width=2160;m.height=3840;m.fps=60.;
+    assert_eq!(plan(&p,&m),(1,1));
+    m.fps=29.97;p.fps=30.;
+    assert_eq!(plan(&p,&m),(1,2));
+    p.copy_video=true;
+    assert_eq!(plan(&p,&m),(1,1));
+}
