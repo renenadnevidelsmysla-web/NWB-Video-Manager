@@ -182,6 +182,7 @@ impl Preset {
 #[derive(Clone, Debug)]
 #[derive(serde::Serialize,serde::Deserialize)]
 pub struct QueueTask {
+    #[serde(default)] pub sizes:Option<(u64,u64)>,
     pub id: String,
     pub source: PathBuf,
     #[serde(with="crate::batch::snapshot")]
@@ -196,6 +197,7 @@ pub struct QueueTask {
 impl QueueTask {
     pub fn new(source: PathBuf, preset: Preset) -> Self {
         Self {
+            sizes:None,
             id: uuid::Uuid::new_v4().simple().to_string(),
             source,
             preset,

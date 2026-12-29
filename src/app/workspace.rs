@@ -31,8 +31,7 @@ impl NwbVideoApp {
                 .color(accent)
                 .strong(),
             );
-            if ui
-                .add_enabled(self.active > 0, egui::Button::new("◀"))
+            if crate::interface::navigate(ui,self.active>0,false)
                 .on_hover_text(pick("Предыдущее видео", "Previous video"))
                 .clicked()
             {
@@ -103,8 +102,7 @@ impl NwbVideoApp {
                 })
                 .response
                 .on_hover_text(path.display().to_string());
-            if ui
-                .add_enabled(self.active + 1 < count, egui::Button::new("▶"))
+            if crate::interface::navigate(ui,self.active+1<count,true)
                 .on_hover_text(pick("Следующее видео", "Next video"))
                 .clicked()
             {

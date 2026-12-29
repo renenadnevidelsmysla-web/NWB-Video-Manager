@@ -143,3 +143,26 @@ mod tests {
         out.textures_delta.clear();
     }
 }
+
+pub fn navigate(ui:&mut Ui, enabled:bool, forward:bool)->egui::Response {
+    let response=ui.add_enabled(enabled,egui::Button::new("").min_size(Vec2::splat(27.)));
+    let center=response.rect.center();
+    let dx=if forward {3.} else {-3.};
+    let stroke=egui::Stroke::new(2.,if enabled {current().ink}else{current().muted});
+    for y in [-5.,5.]{
+        ui.painter().line_segment([center+egui::vec2(-dx,y),center+egui::vec2(dx,0.)],stroke);
+    }
+    response
+}
+
+pub fn remove_icon(ui:&Ui,rect:egui::Rect,id:egui::Id,enabled:bool)->bool{
+    let response=ui.interact(rect,id,if enabled{egui::Sense::click()}else{egui::Sense::hover()});
+    let hot=enabled && response.hovered();
+    if hot{ui.painter().rect_filled(rect,5.,current().hover);}
+    let d=if response.is_pointer_button_down_on(){3.5}else{5.};
+    for x in [-d,d]{
+        let v=egui::vec2(x,d);
+        ui.painter().line_segment([rect.center()-v,rect.center()+v],egui::Stroke::new(1.9,if hot{crate::palette::warning()}else if enabled{current().ink}else{current().muted}));
+    }
+    response.on_hover_text(if enabled{pick("Убрать из списка. Файл останется на диске.","Remove from list. Keep the file on disk.")}else{pick("Дождитесь остановки обработки","Wait until processing stops")}).clicked() && enabled
+}

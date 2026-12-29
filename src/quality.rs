@@ -241,6 +241,9 @@ fn search(
     Ok(results)
 }
 impl Auto {
+    fn result_key(&self,path:&Path,p:&Preset)->String{
+        format!("{path:?}{:?}{:?}{:?}{:?}{:?}",self.goal,(&p.fx,&p.audio_plan),p.cuts,p.track.as_ref().map(Arc::as_ptr),serde_json::to_string(p))
+    }
     pub fn quick(&mut self){
         self.open=true;
         self.goal=Goal::default();
@@ -283,6 +286,7 @@ impl Auto {
         p: &Preset,
         ready: bool,
     ) -> Option<Preset> {
+        let mut automatic=false;
         let mut apply = None;
         let mut open = self.open;
         egui::Window::new(egui::RichText::new(crate::settings::text("Автоподбор качества")).color(crate::palette::ink())).open(&mut open).default_width(650.).resizable(true).show(ctx,|ui|{
@@ -301,8 +305,8 @@ impl Auto {
  });
  ui.label(crate::cq::hint());
  ui.label(crate::settings::text("Расчёт веса по прикидкам, не точный показатель"));
- let key=format!("{path:?}{:?}{:?}{:?}{:?}{:?}",self.goal,(&p.fx,&p.audio_plan),p.cuts,p.track.as_ref().map(Arc::as_ptr),serde_json::to_string(p));
- if self.key!=key{self.rows.clear();if self.busy(){self.stop.store(true,Ordering::Relaxed);}}
+ let key=self.result_key(path,p);
+ if self.key!=key{if !self.rows.is_empty(){self.status.clear();} self.rows.clear();if self.busy(){self.stop.store(true,Ordering::Relaxed);}}
  if self.busy(){ui.horizontal(|ui|{ui.spinner();if ui.button(crate::settings::text("Отменить")).clicked(){self.stop.store(true,Ordering::Relaxed);}});}
  else if (self.quick_requested && ready) || ui.add_enabled(ready,egui::Button::new(crate::settings::text("Подобрать"))).clicked(){
  self.quick_running=std::mem::take(&mut self.quick_requested);
@@ -314,7 +318,11 @@ impl Auto {
  let recommended=if self.goal.mode==3 {self.rows.iter().position(|v|v.pass)}else{self.rows.iter().enumerate().filter(|(_,r)|r.pass).min_by_key(|(_,r)|r.estimate.bytes).map(|(i,_)|i)};
  if self.quick_running && !self.busy(){
     self.quick_running=false;
-    if let Some(i)=recommended{apply=Some(self.rows[i].p.clone());}
+    if let Some(i)=recommended{
+        automatic=true;
+        apply=Some(self.rows[i].p.clone());
+        self.status=format!("{} CQ {}",crate::settings::pick("Авто применило","Auto applied"),self.rows[i].p.cq);
+    }
  }
  for(i,r)in self.rows.iter().enumerate(){ui.horizontal_wrapped(|ui|{
  let e=&r.estimate;
@@ -323,7 +331,13 @@ impl Auto {
  if !r.pass{ui.label(crate::settings::text("Цель не достигнута"));}else if ui.button(if Some(i)==recommended{crate::settings::text("Применить рекомендованный")}else{crate::settings::text("Применить")}).clicked(){apply=Some(r.p.clone());}
  });}
  });
-        self.open = open && apply.is_none();
+        if automatic && let Some(chosen)=&apply{
+            let mut updated=p.clone();
+            updated.cq=chosen.cq;
+            updated.resolution_mode=chosen.resolution_mode.clone();
+            self.key=self.result_key(path,&updated);
+        }
+        self.open = open && (automatic || apply.is_none());
         if !self.open {self.quick_requested=false;self.quick_running=false;
             self.stop.store(true, Ordering::Relaxed);
         }
@@ -385,5 +399,10 @@ fn quick_applies_optimal_cq_without_resizing(){
     let chosen=choice.expect(&auto.status);
     assert_eq!(chosen.resolution_mode,p.resolution_mode);
     assert!((1..=51).contains(&chosen.cq));
-    assert!(!auto.open);
+    let mut updated=p.clone();
+    updated.cq=chosen.cq;
+    let mut out=ctx.run_ui(Default::default(),|_|{assert!(auto.ui(&ctx,&path,&updated,true).is_none());});
+    out.textures_delta.clear();
+    assert!(auto.open);
+    assert!(!auto.rows.is_empty());
 }

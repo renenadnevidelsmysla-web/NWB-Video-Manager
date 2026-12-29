@@ -597,6 +597,7 @@ impl NwbVideoApp {
                         task.result=r.message.clone();
                         task.output=r.output.clone();
                         if let Some(out)=&task.output{
+                            task.sizes=Some((r.input,r.bytes));
                             task.progress=100;
                             task.result=format!("{} · {}",r.message,out.display());
                         }
@@ -822,13 +823,18 @@ impl NwbVideoApp {
                         ui.weak(crate::settings::text("Перетащите сюда видео или папки с видео."));
                     });
                 }
+                let mut remove_input=None;
                 egui::ScrollArea::vertical().max_height(130.0).show_rows(ui,ui.spacing().interact_size.y.max(ui.text_style_height(&egui::TextStyle::Button)+2.*ui.spacing().button_padding.y),self.input_paths.len(),|ui,range| {
                     for index in range {
                         let path=self.input_paths[index].clone();
                         let selected = self.input_selected.contains(&path);
                         let label = path.file_name().unwrap_or_default().to_string_lossy().to_string();
                         let title=if index==self.active{RichText::new(label).strong().color(crate::palette::current().accent)}else{RichText::new(label)};
-                        let response = ui.add(egui::Button::selectable(selected,title).truncate()).on_hover_text(path.display().to_string());
+                        let response=ui.horizontal(|ui|{
+                            let (_,rect)=ui.allocate_space(Vec2::splat(25.));
+                            if crate::interface::remove_icon(ui,rect,ui.scope_id().with(("remove-input",&path)),self.preview_picker.is_none()){remove_input=Some(path.clone());}
+                            ui.add(egui::Button::selectable(selected,title).truncate()).on_hover_text(path.display().to_string())
+                        }).inner;
                         if response.clicked() {
                             self.activate(index);
                             if ui.input(|i| i.modifiers.ctrl) {
@@ -840,6 +846,13 @@ impl NwbVideoApp {
                     }
 
                 });
+                if let Some(path)=remove_input{
+                    let mut selected=std::mem::take(&mut self.input_selected);
+                    selected.remove(&path);
+                    self.input_selected.insert(path);
+                    self.remove_selected_inputs();
+                    self.input_selected=selected;
+                }
                 ui.horizontal_wrapped(|ui| {
                     if ui.button(crate::settings::text("Убрать выбранное")).clicked() { self.remove_selected_inputs(); }
                     if ui.button(crate::settings::text("Очистить список")).clicked() {
@@ -1155,14 +1168,23 @@ impl NwbVideoApp {
         });
         ui.separator();
         let indices=self.jobs.matches(&self.queue);
+        let mut remove=None;
+        let (before,after)=indices.iter().filter_map(|&i|self.queue[i].sizes).fold((0u64,0u64),|(a,b),(x,y)|(a.saturating_add(x),b.saturating_add(y)));
+        if before>0{
+            ui.horizontal_wrapped(|ui|{
+                ui.strong(crate::settings::pick("По показанным результатам","Visible results"));
+                ui.label(format!("{} → {}",media::size_text(before),media::size_text(after)));
+                ui.colored_label(if before>=after{crate::palette::current().accent}else{crate::palette::warning()},jobs::savings(before,after));
+            });
+        }
         let mut action=None;
         egui::ScrollArea::both().auto_shrink([false, false]).show_viewport(ui, |ui,viewport| {
             let scale=crate::settings::font_scale(ui);
-            let row_h=(ui.text_style_height(&egui::TextStyle::Body)+12.).max(34.);
-            let widths = [44.*scale, 250., 150.*scale, 134.*scale, 200.*scale, (ui.available_width()-290.-528.*scale).max(260.*scale)];
-            let total = widths.iter().sum::<f32>() + 5. * ui.spacing().item_spacing.x;
+            let row_h=(ui.text_style_height(&egui::TextStyle::Body)*2.+10.).max(42.);
+            let widths = [82.*scale, 200., 114.*scale, 108.*scale, 144.*scale,248.*scale,(ui.available_width()-250.-696.*scale).max(260.*scale)];
+            let total = widths.iter().sum::<f32>() + 6. * ui.spacing().item_spacing.x;
             ui.horizontal(|ui| {
-                for (title,w) in ["№",crate::settings::text("Видео"),crate::settings::text("Пресет"),crate::settings::text("Статус"),crate::settings::text("Прогресс"),crate::settings::text("Результат / ошибка")].into_iter().zip(widths) {
+                for (title,w) in ["№",crate::settings::text("Видео"),crate::settings::text("Пресет"),crate::settings::text("Статус"),crate::settings::text("Прогресс"),crate::settings::pick("Размер и экономия","Size and savings"),crate::settings::text("Результат / ошибка")].into_iter().zip(widths) {
                     ui.add_sized([w,26.*scale], egui::Label::new(RichText::new(title).strong()));
                 }
             });
@@ -1174,7 +1196,10 @@ impl NwbVideoApp {
             for &index in &indices[first..end] {
                 let task=&self.queue[index];
                 let selected = self.queue_selected.contains(&task.id);
-                let (rect,response) = ui.allocate_exact_size(egui::vec2(total,row_h),egui::Sense::click());
+                let (_,rect)=ui.allocate_space(egui::vec2(total,row_h));
+                let mut body=rect;
+                body.min.x+=30.;
+                let response=ui.interact(body,ui.scope_id().with(("queue-row",&task.id)),egui::Sense::click());
                 if !ui.is_rect_visible(rect){continue}
                 let fill = match (selected,response.hovered()) {
                     (true,true) => crate::palette::current().selected,
@@ -1183,6 +1208,8 @@ impl NwbVideoApp {
                     _ => egui::Color32::from_white_alpha(if index%2==0 {6} else {12}),
                 };
                 ui.painter().rect_filled(rect,4.,fill);
+                let button=egui::Rect::from_center_size(rect.left_center()+Vec2::new(15.,0.),Vec2::splat(25.));
+                if crate::interface::remove_icon(ui,button,ui.scope_id().with(("remove-job",&task.id)),self.worker.is_none() || task.is_finished()){remove=Some(index);}
                 let hover=crate::interface::motion(ui,response.id.with("row"),if selected||response.hovered(){1.}else{0.},self.settings.reduce_motion);
                 if hover>0. {
                     ui.painter().rect_filled(egui::Rect::from_center_size(rect.left_center()+Vec2::new(2.,0.),Vec2::new(3.,rect.height()*hover)),2.,crate::palette::current().accent);
@@ -1213,9 +1240,10 @@ impl NwbVideoApp {
                 response.on_hover_text(format!("{}{subs}{edits}\n{}",task.source.display(),task.result));
                 let progress = task.fps.map(|v| crate::local_format!("{}%  |  {v:.1} кадр/с","{}%  /  {v:.1} fps",task.progress))
                     .unwrap_or_else(|| format!("{}%", task.progress));
+                let sizes=task.sizes.map(|(a,b)|format!("{} → {}\n{}",media::size_text(a),media::size_text(b),jobs::savings(a,b))).unwrap_or_else(||"—".into());
                 let mut x = rect.left();
                 for (i,(value,w)) in [(index+1).to_string(), task.source.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                        if task.preset.copy_video {crate::settings::pick("Копирование · MP4","Copy · MP4").to_string()} else {crate::settings::text(&task.preset.name).into()},crate::settings::text(&task.status).into(),progress,crate::settings::text(&task.result).into()].into_iter().zip(widths).enumerate() {
+                        if task.preset.copy_video {crate::settings::pick("Копирование · MP4","Copy · MP4").to_string()} else {crate::settings::text(&task.preset.name).into()},crate::settings::text(&task.status).into(),progress,sizes,crate::settings::text(&task.result).into()].into_iter().zip(widths).enumerate() {
                     let cell = egui::Rect::from_min_size(egui::pos2(x,rect.top()),egui::vec2(w,row_h));
                     let painter = ui.painter().with_clip_rect(cell);
                     if i==4 {
@@ -1225,7 +1253,7 @@ impl NwbVideoApp {
                         bar.set_width(bar.width()*displayed);
                         painter.rect_filled(bar,5.,if crate::palette::ink()!=Color32::WHITE {crate::palette::current().selected} else if task.progress==100 {crate::palette::current().primary} else {crate::palette::current().selected});
                     }
-                    painter.text(cell.left_center()+egui::vec2(6.,0.), egui::Align2::LEFT_CENTER,value,
+                    painter.text(cell.left_center()+egui::vec2(if i==0{31.}else{6.},0.), egui::Align2::LEFT_CENTER,value,
                         egui::TextStyle::Body.resolve(ui.style()),ui.visuals().text_color());
                     x += w + ui.spacing().item_spacing.x;
                 }
@@ -1234,7 +1262,11 @@ impl NwbVideoApp {
             if indices.is_empty() && !self.queue.is_empty(){ui.weak(crate::settings::pick("Нет подходящих заданий","No matching jobs"));}
             if self.queue.is_empty() { ui.weak(crate::settings::text("Очередь пуста. Добавьте исходные видео и нажмите «Добавить в очередь».")); }
         });
-        if let Some((index,first))=action {self.update_job(index,first);}
+        if let Some(index)=remove{
+            let task=self.queue.remove(index);
+            self.queue_selected.remove(&task.id);
+            self.dirty=true;
+        }else if let Some((index,first))=action {self.update_job(index,first);}
     }
 
     fn draw_new_preset_dialog(&mut self, ctx: &egui::Context) {
@@ -1772,6 +1804,16 @@ fn queue_clicks_and_hover() {
         assert!(app.queue_selected.contains(&app.queue[index].id));
         assert_eq!(app.queue_selected.len(), index+1);
     }
+    let pos=shapes.iter().find_map(|s|match &s.shape{
+        Shape::Text(t) if t.galley.text()=="first.mp4"=>Some(egui::pos2(15.,t.pos.y+6.)),
+        _=>None,
+    }).unwrap();
+    for pressed in [true,false]{
+        draw(&mut app,vec![Event::PointerMoved(pos),Event::PointerButton{pos,button:PointerButton::Primary,pressed,modifiers:Default::default()}],false);
+    }
+    assert_eq!(app.queue.len(),1);
+    assert_eq!(app.queue[0].source,PathBuf::from("second.mp4"));
+    assert_eq!(app.queue_selected.len(),1);
 }
 
 #[test]

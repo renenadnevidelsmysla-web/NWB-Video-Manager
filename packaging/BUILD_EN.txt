@@ -1,4 +1,4 @@
-NWB Video Manager 10.0.0 — Build and packaging
+NWB Video Manager 10.0.1 — Build and packaging
 
 Run commands from the repository root. Use Rust 1.95 and the checked-in lockfile.
 
@@ -11,7 +11,7 @@ libffi-dev fonts-dejavu-core and ffmpeg for tests.
     NWB_TEST_FONT=/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf cargo test --locked --features eframe/x11 -- --include-ignored
 
 The release targets Ubuntu 24.04. Install the media job dependencies listed in
-.github/workflows/release-1000.yml. On a clean checkout run
+.github/workflows/release-1001.yml. On a clean checkout run
 
     bash packaging/ffmpeg-linux.sh
     bash packaging/package-linux.sh

@@ -615,6 +615,7 @@ fn build_timeline_command(
     let volume_db = preset.audio_volume_db.clamp(-20.0, 20.0);
 
     let mut args = vec!["-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into(), "-stats_period".into(), "0.5".into(), "-progress".into(), "pipe:1".into()];
+    if preset.delete_source_after {args.push("-xerror".into());}
     let upload=if !preset.copy_video && preset.codec.ends_with("_vaapi"){
         args.extend(["-vaapi_device".into(),crate::hardware::va_device()]);
         ",hwupload"
@@ -987,8 +988,16 @@ pub fn run_encode(
         if !subs.status.success() || !subs.stdout.is_empty(){bail!("Embedded subtitles require full encoding and re-import before cutting.");}
         Some(crate::smart::render(ffmpeg,ffprobe,source,&timeline.main,&timeline.kept,temp_dir.path(),cancel,preset.smart)?)
     }else{None};
+    if preset.delete_source_after && !total_duration.is_normal(){bail!("Unknown output duration");}
     let expect_subs=args.iter().filter(|a|a.starts_with("-disposition:s:")).count();
     run_encode_graph(ffmpeg, ffprobe, &timeline, preset, args, total_duration, output, cancel, &mut progress, true)?;
+    if preset.delete_source_after {
+        let info=probe_media_interruptible(output,ffprobe,Some(cancel))?;
+        let tolerance=(2./info.fps.max(1.)).min(0.25).min(total_duration*0.05);
+        if info.video_duration+tolerance<total_duration{
+            bail!("{}",crate::settings::pick("Результат короче ожидаемого. Исходник сохранён.","Output is shorter than expected. Original kept."));
+        }
+    }
     if let Some(n)=expected{crate::smart::verify(ffmpeg,ffprobe,output,n,&timeline.main,cancel)?;}
     if expect_subs>0 {
         let check=output_interruptible(hidden_command(ffprobe).args(["-v","error","-select_streams","s","-show_entries","stream=codec_name","-of","csv=p=0"]).arg(output),Some(cancel))?;
@@ -1239,7 +1248,7 @@ fn run_encode_attempt(ffmpeg: &Path, args: &[String], total_duration: f64, outpu
         let _ = fs::remove_file(output);
         bail!(crate::settings::text("Обработка остановлена пользователем"));
     }
-    if !status.success() {
+    if !status.success() || (args.iter().any(|a|a=="-xerror") && stderr_lines.lock().map_or(true,|q|q.iter().any(|s|!s.trim().is_empty()))) {
         let tail = stderr_lines.lock().map(|q| q.iter().rev().take(25).cloned().collect::<Vec<_>>().into_iter().rev().collect::<Vec<_>>().join("\n")).unwrap_or_default();
         let _ = fs::remove_file(output);
         bail!("{}", if tail.is_empty() { crate::local_format!("FFmpeg завершился с кодом {}","{nwb_part0} {}",[nwb_part0="FFmpeg exited with code"], status.code().unwrap_or(-1)) } else { tail });

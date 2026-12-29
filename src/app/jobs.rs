@@ -220,3 +220,18 @@ fn rejected_automatic_start_does_not_freeze_a_preset() {
     app.fill_empty_queue();
     assert_eq!(app.queue[0].preset.prefix, "new-");
 }
+
+pub(super) fn savings(input:u64,output:u64)->String{
+    if input==0 || output==0 {return "—".into();}
+    let delta=input.abs_diff(output);
+    let pct=100.*delta as f64/input as f64;
+    let label=if output>input {pick("Рост","Larger")}else{pick("Экономия","Saved")};
+    format!("{label}  {} ({pct:.1}%)",media::size_text(delta))
+}
+
+#[test]
+fn accurate_savings(){
+    assert!(savings(4096,1024).contains("75.0%"));
+    assert!(savings(4096,5120).contains("25.0%"));
+    assert_eq!(savings(0,0),"—");
+}

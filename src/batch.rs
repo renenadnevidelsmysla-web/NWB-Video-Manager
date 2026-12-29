@@ -187,6 +187,9 @@ pub fn load(dir: &Path, history: &[Record]) -> anyhow::Result<Vec<QueueTask>> {
         serde_json::from_reader(std::io::BufReader::new(fs::File::open(file)?))?;
     let by_id: std::collections::HashMap<_, _> = history.iter().map(|r| (&r.id, r)).collect();
     for t in &mut q {
+        if let Some(r)=by_id.get(&t.id) && r.output.is_some() && r.input>0 && r.bytes>0 {
+            t.sizes=Some((r.input,r.bytes));
+        }
         if t.is_finished() {
             continue;
         }

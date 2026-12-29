@@ -1,4 +1,10 @@
-# NWB Video Manager 10.0.0 — User guide
+# NWB Video Manager 10.0.1 — User guide
+
+## 10.0.1 — protecting originals
+
+With deletion enabled, NWB decodes both the original and the encoded file to check for errors. This takes additional time. The final file must reopen successfully before deletion. Keep a backup of irreplaceable videos.
+
+Auto applies the optimal CQ and leaves its results open for review. The crosses remove list entries only. Completed jobs show input and output sizes, saved bytes and percentage. The summary uses the combined sizes of results matching the current filters.
 
 ## New in 10.0
 
@@ -102,7 +108,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v10.0.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v10.0.1/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

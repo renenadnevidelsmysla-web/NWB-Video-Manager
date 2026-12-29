@@ -123,6 +123,10 @@ pub fn start_worker(
                 if cancel_thread.load(Ordering::Relaxed) {
                     anyhow::bail!(crate::settings::text("Обработка остановлена пользователем"));
                 }
+                if task.preset.delete_source_after {
+                    let _=sender.send(WorkerEvent::TaskPhase{id:task.id.clone(),message:crate::settings::pick("Проверка исходника…","Verifying original…").into()});
+                    verify_decode(ffmpeg,&task.source,&cancel_thread)?;
+                }
                 let output = build_output_path(&task.source, &task.preset)?;
                 // Stage in the target directory (same filesystem); no partial
                 // result at the final name and no overwrite of an existing file.
@@ -174,6 +178,12 @@ pub fn start_worker(
                 if cancel_thread.load(Ordering::Relaxed) {
                     anyhow::bail!(crate::settings::text("Обработка остановлена пользователем"));
                 }
+                if task.preset.delete_source_after {
+                    let _=sender.send(WorkerEvent::TaskPhase{id:task.id.clone(),message:crate::settings::pick("Проверка результата перед удалением исходника…","Verifying output before deleting original…").into()});
+                    verify_decode(ffmpeg,&staging,&cancel_thread)?;
+                    std::fs::OpenOptions::new().write(true).open(&*staging)?.sync_all()?;
+                }
+                if cancel_thread.load(Ordering::Acquire){anyhow::bail!(crate::settings::text("Обработка остановлена пользователем"));}
                 // TempPath persist_noclobber is atomic/no-overwrite where supported;
                 // on rejection/drop, only the temporary result is removed.
                 staging.persist_noclobber(&output).map_err(|error| {
@@ -193,16 +203,19 @@ pub fn start_worker(
                     }
                 }
                 if task.preset.delete_source_after && !cancel_thread.load(Ordering::Relaxed) {
-                    let source_canonical = task
-                        .source
-                        .canonicalize()
-                        .unwrap_or_else(|_| task.source.clone());
-                    let output_canonical = output.canonicalize().unwrap_or_else(|_| output.clone());
+                    // Reopen by final name after publication. Any uncertainty keeps the input.
+                    let source_canonical = task.source.canonicalize()?;
+                    let output_canonical = output.canonicalize()?;
+                    let file=std::fs::File::open(&output)?;
+                    let published=file.metadata()?;
+                    anyhow::ensure!(published.is_file() && output_bytes>0 && published.len()==output_bytes,"Output missing or changed");
+                    crate::media::probe_media_interruptible(&output,ffprobe,Some(&cancel_thread))?;
                     let unchanged = std::fs::metadata(&task.source).ok().is_some_and(|meta| {
                         meta.len() == original_bytes
                             && meta.modified().ok() == Some(original_modified)
                     });
-                    if source_canonical != output_canonical && unchanged {
+                    if source_canonical != output_canonical && unchanged && output.is_file()
+                        && output.metadata()?.len()==output_bytes && !cancel_thread.load(Ordering::Acquire) {
                         match std::fs::remove_file(&task.source) {
                             Ok(()) => status.push_str(crate::settings::text(" (исходник удалён)")),
                             Err(error) => {
@@ -265,6 +278,16 @@ pub fn start_worker(
         finish_current,
         join: Some(join),
     }
+}
+
+fn verify_decode(ffmpeg:&std::path::Path, path:&std::path::Path, stop:&AtomicBool)->anyhow::Result<()> {
+    let check=crate::media::output_interruptible(crate::media::hidden_command(ffmpeg)
+        .args(["-nostdin","-v","error","-xerror","-err_detect","explode","-i"]).arg(path)
+        .args(["-map","0:V:0","-map","0:a?","-c:v","rawvideo","-threads:v","1","-c:a","pcm_s16le","-abort_on","empty_output_stream","-f","null","-"]),Some(stop))?;
+    anyhow::ensure!(check.status.success() && check.stderr.is_empty(),"{} {}",
+        crate::settings::pick("Проверка видео не пройдена. Исходник сохранён.","Video verification failed. Original kept."),
+        String::from_utf8_lossy(&check.stderr));
+    Ok(())
 }
 
 fn input_files(task:&QueueTask) -> Vec<&std::path::Path> {
@@ -403,5 +426,40 @@ fn finish_current_leaves_rest_pending() -> anyhow::Result<()> {
     assert_eq!(restored[0].status,"Готово");
     assert_eq!(restored[1].status,"Ожидает");
     assert_eq!(restored[2].status,"Ожидает");
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires FFmpeg with libx264"]
+fn delete_only_after_decodable_export() -> anyhow::Result<()> {
+    let dir=tempfile::tempdir()?;
+    let ff=crate::media::find_ffmpeg().unwrap();
+    let good=dir.path().join("good.mp4");
+    assert!(crate::media::hidden_command(&ff)
+        .args(["-v","error","-f","lavfi","-i","testsrc2=size=320x180:rate=25","-t","2","-c:v","mpeg4","-movflags","+faststart"])
+        .arg(&good).status()?.success());
+    let broken=dir.path().join("truncated.mp4");
+    let bytes=std::fs::read(&good)?;
+    let partial=&bytes[..bytes.len()/2];
+    std::fs::write(&broken,partial)?;
+    let probe=crate::media::find_ffprobe(Some(&ff)).unwrap();
+    assert!(crate::media::probe_media(&broken,&probe).is_ok());
+    assert!(verify_decode(&ff,&broken,&AtomicBool::new(false)).is_err());
+    let mut preset=crate::models::Preset::default();
+    preset.codec="libx264".into();
+    preset.delete_source_after=true;
+    preset.mass_compression=false;
+    let (tx,_rx)=mpsc::channel();
+    let tasks=[broken.clone(),good.clone()].map(|p|QueueTask::new(p,preset.clone()));
+    let mut handle=start_worker(tasks.into(),tx,dir.path().to_owned());
+    handle.join.take().unwrap().join().unwrap();
+    let r=Record::read(dir.path());
+    assert_eq!(r.len(),2);
+    assert_eq!(r[0].status,"Ошибка");
+    assert_eq!(std::fs::read(&broken)?,partial);
+    assert!(r[0].output.is_none());
+    assert_eq!(r[1].status,"Готово","{}",r[1].message);
+    assert!(!good.exists());
+    verify_decode(&ff,r[1].output.as_ref().unwrap(),&AtomicBool::new(false))?;
     Ok(())
 }
