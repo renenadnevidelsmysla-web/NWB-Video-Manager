@@ -667,16 +667,10 @@ fn build_timeline_command(
     }
     // Use the processed video only for picture data. Keep all original inputs
     // and stream indices for audio, subtitles, chapters and metadata.
-    let mut processed=std::collections::HashMap::new();
-    if let Some(ai)=&timeline.prepared {
-        for clip in clip_inputs.iter().filter(|c|c.name=="main"){
-            if !preset.cuts.is_empty() || preset.fx.speed!=1.{
-                args.extend(["-ss".into(),format!("{:.9}",clip.origin),"-t".into(),format!("{:.9}",clip.info.duration*preset.fx.speed)]);
-            }
-            args.extend(["-i".into(),ai.file.to_string_lossy().into_owned()]);
-            processed.insert(clip.index,input_index);
-            input_index+=1;
-        }
+    let processed=input_index;
+    if timeline.prepared.is_some(){
+        args.extend(["-nostdin".into(),"-f".into(),"matroska".into(),"-i".into(),"pipe:0".into()]);
+        input_index+=1;
     }
     let splice_index=input_index;
     if splice {
@@ -718,9 +712,14 @@ fn build_timeline_command(
         } else {
             fit_dimensions(&clip.info, width, height)
         };
+        let mut picture=format!("{}:V:0]",clip.index);
         let mut rotation_filter = clip.info.legacy_rotation_filter();
         if clip.name=="main"{
             if let Some(ai)=&timeline.prepared{
+                picture=format!("{processed}:V:0]");
+                if !preset.cuts.is_empty(){
+                    picture.push_str(&format!("trim=start={:.9}:duration={:.9},",clip.origin,clip.info.duration*preset.fx.speed));
+                }
                 let mut geometry=main_info.clone();
                 geometry.width*=ai.factor;
                 geometry.height*=ai.factor;
@@ -746,8 +745,8 @@ fn build_timeline_command(
         }
         let timing=if clip.name=="main"&&preset.fx.speed!=1.{format!(",setpts=(PTS-STARTPTS)/{},fps={fps}",preset.fx.speed)}else{String::new()};
         filter_parts.push(format!(
-            "[{}:V:0]setpts=PTS-STARTPTS,{rotation_filter}scale={fit_w}:{fit_h}:flags=lanczos,setsar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,fps={fps},settb=AVTB{subs}{timing},format={output_pix_fmt}[{label}]",
-            processed.get(&clip.index).copied().unwrap_or(clip.index)
+            "[{}setpts=PTS-STARTPTS,{rotation_filter}scale={fit_w}:{fit_h}:flags=lanczos,setsar=1,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:color=black,fps={fps},settb=AVTB{subs}{timing},format={output_pix_fmt}[{label}]",
+            picture
         ));
     }
     if video_labels.len() == 1 {
@@ -1009,9 +1008,12 @@ pub fn run_encode(
     chapters_omitted: impl FnOnce(),
     mut progress: impl FnMut(u8, f64),
 ) -> Result<()> {
-    let temp_dir = TempDir::new().context(crate::settings::text("Не удалось создать временную папку"))?;
     let mut timeline = Timeline::new(source, preset, ffprobe, Some(cancel))?;
-    timeline.prepared=crate::enhance::prepare(source,preset,&timeline.main,ffmpeg,ffprobe,temp_dir.path(),cancel)?;
+    timeline.prepared=crate::enhance::prepare(source,preset,&timeline.main)?;
+    let temp_dir = if timeline.prepared.is_some() {
+        let parent=output.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        TempDir::new_in(parent)
+    }else{TempDir::new()}.context(crate::settings::text("Не удалось создать временную папку"))?;
     let (args, total_duration) = build_timeline_command(ffmpeg, source, preset, output, temp_dir.path(), &timeline, None, Some(cancel))?;
     if preset.copy_source_params && !timeline.main.chapters.is_empty() && timeline.edited(preset){chapters_omitted();}
     let expected=if preset.copy_video && !preset.cuts.is_empty(){
@@ -1022,9 +1024,13 @@ pub fn run_encode(
     if preset.delete_source_after && !total_duration.is_normal(){bail!("Unknown output duration");}
     let expect_subs=args.iter().filter(|a|a.starts_with("-disposition:s:")).count();
     run_encode_graph(ffmpeg, ffprobe, &timeline, preset, args, total_duration, output, cancel, &mut progress, true)?;
-    if preset.delete_source_after {
+    if preset.delete_source_after || timeline.prepared.is_some() {
         let info=probe_media_interruptible(output,ffprobe,Some(cancel))?;
         let tolerance=(2./info.fps.max(1.)).min(0.25).min(total_duration*0.05);
+        if timeline.prepared.is_some(){
+            let (w,h,rate)=selected_output_params(preset,&timeline.main);
+            anyhow::ensure!((info.width,info.height)==(w,h) && (info.fps-rate).abs()<0.1 && (info.video_duration-total_duration).abs()<=tolerance+0.002,"Video2X: unexpected output dimensions, duration or FPS");
+        }
         if info.video_duration+tolerance<total_duration{
             bail!("{}",crate::settings::pick("Результат короче ожидаемого. Исходник сохранён.","Output is shorter than expected. Original kept."));
         }
@@ -1044,7 +1050,12 @@ fn run_encode_graph(
     args: Vec<String>, total_duration: f64, output: &Path, cancel: &AtomicBool,
     mut progress: impl FnMut(u8, f64), allow_zero_copy: bool,
 ) -> Result<()> {
-    if timeline.prepared.is_some() || preset.copy_video || !preset.codec.ends_with("_nvenc"){return run_encode_attempt(ffmpeg,&args,total_duration,output,cancel,&mut progress);}
+    if let Some(ai)=&timeline.prepared{
+        let (mut group,input)=ai.stream(ffmpeg)?;
+        run_with_input(ffmpeg,&args,total_duration,output,cancel,&mut progress,Stdio::from(input))?;
+        return group.finish(cancel);
+    }
+    if preset.copy_video || !preset.codec.ends_with("_nvenc"){return run_encode_attempt(ffmpeg,&args,total_duration,output,cancel,&mut progress);}
     let mut accelerated = args.clone();
     // Input options must precede each video input. Still images stay on CPU.
     let mut i = 0;
@@ -1213,12 +1224,17 @@ fn measure_segment(
 
 fn run_encode_attempt(ffmpeg: &Path, args: &[String], total_duration: f64, output: &Path,
     cancel: &AtomicBool, mut progress: impl FnMut(u8, f64)) -> Result<()> {
+    run_with_input(ffmpeg,args,total_duration,output,cancel,&mut progress,Stdio::null())
+}
+
+fn run_with_input(ffmpeg: &Path, args: &[String], total_duration: f64, output: &Path,
+    cancel: &AtomicBool, mut progress: impl FnMut(u8, f64), input: Stdio) -> Result<()> {
     if cancel.load(Ordering::Relaxed) { bail!(crate::settings::text("Обработка остановлена пользователем")); }
     let mut child = hidden_command(ffmpeg)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .stdin(Stdio::null())
+        .stdin(input)
         .spawn()
         .with_context(|| crate::local_format!("Не удалось запустить FFmpeg: {}","{nwb_part0} {}",[nwb_part0="Failed to launch FFmpeg:"], ffmpeg.display()))?;
     crate::performance::child(&child);

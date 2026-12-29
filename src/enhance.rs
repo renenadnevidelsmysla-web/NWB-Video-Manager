@@ -1,9 +1,10 @@
 // Run the independently installed upstream CLI. Keep models and runtime together.
 use crate::{
-    media::{self, MediaInfo, hidden_command, output_interruptible},
+    media::{self, MediaInfo, hidden_command},
     models::Preset,
     settings::pick,
 };
+use std::process::{Child, ChildStdout, Command, Stdio};
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use std::{
@@ -216,7 +217,9 @@ impl Pack {
 
 #[derive(Clone)]
 pub struct Prepared {
-    pub file: PathBuf,
+    source: PathBuf,
+    mul: u32,
+    anime: bool,
     pub factor: u32,
     pub end_adjust: f64,
     pub last_gap: f64,
@@ -287,10 +290,6 @@ pub fn prepare(
     source: &Path,
     p: &Preset,
     m: &MediaInfo,
-    ffmpeg: &Path,
-    probe: &Path,
-    tmp: &Path,
-    cancel: &AtomicBool,
 ) -> Result<Option<Prepared>> {
     let (factor, mul) = plan(p, m);
     if (factor, mul) == (1, 1) {
@@ -315,50 +314,76 @@ pub fn prepare(
             "AI enhancement requires 8-bit SDR."
         )
     );
-    let (exe, base) = paths(&root);
-    // Video2X 6.4 does not flush reordered decoder frames at EOF. Feed it
-    // an intra-only input to keep the tail, even for H.264/HEVC B-frames.
-    let mut input = tmp.join("nwb-intra.mkv");
-    let mut cmd = hidden_command(ffmpeg);
-    cmd.args(["-nostdin", "-v", "error", "-xerror", "-noautorotate", "-i"])
-        .arg(source)
-        .args([
-            "-map",
-            "0:V:0",
-            "-map_metadata",
-            "-1",
-            "-map_chapters",
-            "-1",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:v",
-            if cfg!(windows) { "rawvideo" } else { "ffv1" },
-            "-threads:v",
-            "1",
-            "-fps_mode",
-            "passthrough",
-        ])
-        .arg(&input);
-    let result = output_interruptible(&mut cmd, Some(cancel))?;
-    ensure!(
-        result.status.success(),
-        "Video2X input: {}",
-        String::from_utf8_lossy(&result.stderr)
-    );
+    let last_gap = (mul-1) as f64 / (m.fps * mul as f64);
+    Ok(Some(Prepared{
+        source:source.to_owned(),mul,factor,anime:p.anime,
+        end_adjust:m.video_duration-last_gap-0.4/(m.fps*mul as f64),
+        last_gap,
+    }))
+}
+
+// Each OS pipe applies backpressure. Keep child handles until the final encoder
+// succeeds, and reap every stage on cancellation, broken pipes or spawn errors.
+#[derive(Default)]
+pub struct Pipeline(Vec<(&'static str,Child)>);
+impl Drop for Pipeline {
+    fn drop(&mut self){
+        for (_,child) in self.0.iter_mut().rev(){let _=child.kill();}
+        for (_,child) in &mut self.0{let _=child.wait();}
+    }
+}
+impl Pipeline {
+    fn spawn(&mut self,name:&'static str,mut cmd:Command)->Result<ChildStdout>{
+        let mut child=cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().context(name)?;
+        let stream=child.stdout.take().unwrap();
+        self.0.push((name,child));
+        Ok(stream)
+    }
+    pub fn finish(&mut self,cancel:&AtomicBool)->Result<()>{
+        for (name,child) in self.0.iter_mut().rev(){
+            loop{
+                ensure!(!cancel.load(std::sync::atomic::Ordering::Relaxed),"Cancelled");
+                if let Some(status)=child.try_wait()? {
+                    ensure!(status.success(),"Video2X {name}: {status}");
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+        }
+        Ok(())
+    }
+}
+impl Prepared{
+pub fn stream(&self,ffmpeg:&Path)->Result<(Pipeline,ChildStdout)>{
+    let (exe,base)=paths(&dir()?);
+    let mut group=Pipeline::default();
+    // Decode B-frames in FFmpeg so Video2X always gets intra-only pictures.
+    let mut cmd=hidden_command(ffmpeg);
+    cmd.stdin(Stdio::null()).args(["-nostdin","-v","error","-xerror","-noautorotate","-i"])
+       .arg(&self.source).args(["-map","0:V:0","-map_metadata","-1","-map_chapters","-1",
+       "-pix_fmt","yuv420p","-c:v","rawvideo","-threads:v","1","-fps_mode","passthrough",
+       "-f","matroska","pipe:1"]);
+    let mut input=group.spawn("FFmpeg input",cmd)?;
+    let (mul,factor)=(self.mul,self.factor);
     for (stage, n) in [
         ("rife", mul),
-        (if p.anime { "realesrgan" } else { "realcugan" }, factor),
+        (if self.anime { "realesrgan" } else { "realcugan" }, factor),
     ] {
         if n == 1 {
             continue;
         }
-        let out = tmp.join(format!("nwb-{stage}.mkv"));
-        let mut cmd = hidden_command(&exe);
-        cmd.current_dir(&base)
-            .args(["--no-progress", "--log-level", "error", "-i"])
-            .arg(&input)
-            .arg("-o")
-            .arg(&out)
+        #[cfg(windows)]
+        let (mut cmd,src)=(hidden_command(&exe),"pipe:0");
+        // On Linux the CLI reads hotkeys from stdin even with --no-progress.
+        // Pass a separate fd to libavformat. No filenames enter shell text.
+        #[cfg(not(windows))]
+        let (mut cmd,src)={
+            let mut c=hidden_command("/bin/sh");
+            c.args(["-c",r#"exec "$@" 3<&0 </dev/null"#,"video2x"]).arg(&exe);
+            (c,"/dev/fd/3")
+        };
+        cmd.current_dir(&base).stdin(Stdio::from(input))
+            .args(["--no-progress","--log-level","error","-i",src,"-o","pipe:1.mkv"])
             .args([
                 "--no-copy-streams",
                 "-c",
@@ -382,35 +407,10 @@ pub fn prepare(
                     .arg(n.to_string());
             }
         }
-        let result = output_interruptible(&mut cmd, Some(cancel))?;
-        ensure!(
-            result.status.success(),
-            "Video2X {stage}: {} {}",
-            String::from_utf8_lossy(&result.stdout),
-            String::from_utf8_lossy(&result.stderr)
-        );
-        std::fs::remove_file(&input)?;
-        input = out;
+        input=group.spawn(stage,cmd)?;
     }
-    let out = media::probe_media_interruptible(&input, probe, Some(cancel))?;
-    let gap = m.video_duration - out.video_duration;
-    ensure!(
-        out.width == m.width * factor
-            && out.height == m.height * factor
-            && gap.abs() < 1. / m.fps.max(1.) + 0.015
-            && (out.fps - m.fps * mul as f64).abs() < 0.1,
-        "Video2X: {}",
-        pick(
-            "Несовпадение геометрии или таймингов. Проверьте постоянство FPS.",
-            "Geometry or timing mismatch. Check for variable FPS."
-        )
-    );
-    Ok(Some(Prepared {
-        file: input,
-        factor,
-        end_adjust: out.video_duration - 0.4 / out.fps,
-        last_gap: if mul > 1 { gap.max(0.) } else { 0. },
-    }))
+    Ok((group,input))
+}
 }
 
 #[test]
