@@ -821,7 +821,7 @@ impl NwbVideoApp {
             if !self.ready() || self.hardware.busy() || self.preview_picker.is_some(){return;}
             self.stop_estimate_and_wait();
             self.auto.attempted=sig.clone();
-            self.auto.quick();
+            self.auto.quick(self.preset.quality_mode);
         }
         if !self.auto.open{return;}
         let mut p=self.preset.clone();
@@ -932,6 +932,17 @@ impl NwbVideoApp {
                     let mut title=crate::hardware::label(&self.preset.codec);
                     if self.hardware.busy()||self.depth.busy(){title.push_str(" …")}else if !self.depth.allows(&self.hardware,&self.preset.codec){title.push_str(" ×")}
                     ui.vertical(|ui|{
+                    ui.horizontal_wrapped(|ui|{
+                        let width=((ui.available_width()-2.*ui.spacing().item_spacing.x)/3.).max(112.);
+                        for (mode,label) in [crate::settings::text("Качество"),crate::settings::text("Оптимальный"),crate::settings::text("Экономичный")].into_iter().enumerate(){
+                            let active=self.preset.auto_cq && self.preset.quality_mode==mode;
+                            if ui.add_sized([width,34.],egui::Button::new(label).selected(active)).clicked(){
+                                self.auto.close();
+                                self.preset.auto_cq=true;
+                                self.preset.quality_mode=mode;
+                            }
+                        }
+                    });
                     let mut below=false;
                     ui.horizontal(|ui|{egui::ComboBox::from_id_salt("codec").selected_text(title).show_ui(ui,|ui|{
                         for c in crate::hardware::CODECS{
@@ -948,20 +959,15 @@ impl NwbVideoApp {
 
                     ui.colored_label(crate::palette::ink(), crate::settings::text("Качество"));
                     ui.vertical(|ui| {
-                        let ready=self.ready()&&!self.input_paths.is_empty();
                         let before=self.preset.cq;
-                        if crate::cq::control(ui,&mut self.preset,ready){
-                            self.preset.auto_cq=true;
-                            self.auto.close();
-                            if let Some(path)=self.input_paths.get(self.active){self.auto.matched.remove(&crate::quality::signature(path,&self.preset));}
-                        }else if self.preset.cq!=before {self.preset.auto_cq=false;self.auto.close();}
-                        ui.horizontal_wrapped(|ui| {
-                            if ui.checkbox(&mut self.preset.auto_cq,crate::settings::pick("Авто · Оптимальный","Auto · Optimal")).changed(){ self.auto.close(); }
-                            if ui.add_enabled(!self.input_paths.is_empty(),egui::Button::new(crate::settings::text("Автоподбор качества")).selected(self.auto.open&&!self.preset.auto_cq)).clicked(){
-                                let show=self.preset.auto_cq || !self.auto.open;
-                                self.auto.close();self.preset.auto_cq=false;self.auto.open=show;self.stop_estimate_and_wait();
-                            }
+                        crate::cq::control(ui,&mut self.preset,false);
+                        if self.preset.cq!=before {self.preset.auto_cq=false;self.auto.close();}
+                        ui.horizontal_wrapped(|ui|{
                             if ui.add_enabled(!self.input_paths.is_empty(), egui::Button::new(crate::settings::text("Пересчитать"))).clicked() {
+                                if self.preset.auto_cq && let Some(path)=self.input_paths.get(self.active){
+                                    self.auto.matched.remove(&crate::quality::signature(path,&self.preset));
+                                    self.auto.close();
+                                }
                                 self.invalidate_estimate();
                             }
                         });
@@ -981,13 +987,10 @@ impl NwbVideoApp {
                         for n in 1..=7 { let key = format!("p{n}"); ui.selectable_value(&mut self.preset.nvenc_preset, key.clone(), format!("{key} — {}", nvenc_speed_label(&key))); }
                     });
                     let c=&self.preset.codec;
-                    let supported=!crate::hardware::extras(c,false).is_empty();
+                    let supported=!crate::hardware::extras(c).is_empty();
                     ui.add_enabled_ui(supported,|ui|{
                         ui.checkbox(&mut self.preset.improve,crate::settings::pick("Улучшить сжатие","Improve compression"))
-                            .on_hover_text(if supported {crate::hardware::extras(c,self.preset.weighted).join(" ")}else{crate::settings::pick("Недоступно для этого кодировщика","Unavailable for this encoder").to_string()});
-                        if self.preset.improve && matches!(c.as_str(),"hevc_nvenc"|"h264_nvenc"){
-                            ui.checkbox(&mut self.preset.weighted,crate::settings::pick("Weighted Prediction (без B-кадров)","Weighted Prediction (no B-frames)"));
-                        }
+                            .on_hover_text(if supported {crate::hardware::extras(c).join(" ")}else{crate::settings::pick("Недоступно для этого кодировщика","Unavailable for this encoder").to_string()});
                     });
                     }); ui.end_row();
                     let ai=self.settings.pack.installed;
@@ -1732,7 +1735,7 @@ impl eframe::App for NwbVideoApp {
                     if ui.add_enabled(!self.input_paths.is_empty(),egui::Button::new(crate::settings::text("Автоподбор качества"))).clicked(){self.compare.suspend();self.auto.close();self.preset.auto_cq=false;self.auto.open=true;self.tab=MainTab::Convert;return;}
 
                     let ready=self.ready(); let before=(self.preset.cq,self.preset.nvenc_preset.clone());
-                    egui::ScrollArea::vertical().id_salt("compare_scroll").show(ui,|ui|self.compare.show(ui,&mut self.preset,ready)); if std::mem::take(&mut self.compare.quick_requested){self.compare.suspend();self.auto.close();self.preset.auto_cq=true;self.tab=MainTab::Convert;} if before.0!=self.preset.cq{self.preset.auto_cq=false;self.auto.close();} if before!=(self.preset.cq,self.preset.nvenc_preset.clone()){self.invalidate_estimate();}
+                    egui::ScrollArea::vertical().id_salt("compare_scroll").show(ui,|ui|self.compare.show(ui,&mut self.preset,ready)); if std::mem::take(&mut self.compare.quick_requested){self.compare.suspend();self.auto.close();self.preset.auto_cq=true;self.preset.quality_mode=1;self.tab=MainTab::Convert;} if before.0!=self.preset.cq{self.preset.auto_cq=false;self.auto.close();} if before!=(self.preset.cq,self.preset.nvenc_preset.clone()){self.invalidate_estimate();}
                 }
                 MainTab::Stats=>{self.player.pause();self.monitor.ui(ui,&self.queue);},
                 MainTab::Queue => { self.player.pause(); self.draw_queue_tab(ui); },

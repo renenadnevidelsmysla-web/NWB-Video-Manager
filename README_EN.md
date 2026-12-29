@@ -1,12 +1,12 @@
-# NWB Video Manager 11.0.0 — User guide
+# NWB Video Manager 11.0.1 — User guide
 
-## New in 11.0.0
+## New in 11.0.1
 
-- **Auto · Optimal** starts in Conversion when you import a video with the default preset. It tests CQ at the selected resolution. Moving the CQ slider takes manual control. Use **Auto quality** for size targets and other modes. In a batch, NWB measures the active clip first and analyzes remaining clips individually when they run.
+- Choose **Quality**, **Optimal** (default) or **Economy** above the codec. Moving the slider switches to manual CQ. For advanced options, open **Auto quality** in Comparison.
 - Resolution and FPS are limited by the smallest short edge and lowest frame rate among the imported videos. **Source** preserves each file’s own values. To increase either setting, open **Settings → Upscaling and higher FPS** and download the optional [Video2X 6.4.0 package](https://github.com/k4yt3x/video2x/releases/tag/6.4.0). NWB checks the SHA-256 digest before extraction. No video is uploaded.
 - Choose **Standard** (Real-CUGAN) or **For anime** (Real-ESRGAN animevideov3) in Conversion. RIFE generates frames automatically when you request higher FPS. The models process the main video at export. Comparison samples, CQ tests and size estimates use ordinary scaling and frame conversion, so estimates can differ from the final output.
 - AI export requires Vulkan and 8-bit SDR. Use constant frame rate footage. NWB rejects inconsistent output timing. Leave room on the system temporary drive for lossless video. One minute of 1080p60 takes about 11 GB for the Windows input alone, plus enhanced frames. Long clips can take considerable time. The download requires curl and the platform’s archive and checksum tools.
-- **Improve compression** next to the encoder preset uses encoder-specific options. NVENC uses full-resolution multipass, lookahead and spatial and temporal AQ. On H.264 and HEVC you can switch from adaptive B-frames to Weighted Prediction. QSV, AMF, x264 and VP9 use their own tools. The option is disabled for VAAPI and VVC. If a driver rejects the advanced options, disable them. File size savings depend on the scene.
+- **Improve compression** enables Weighted Prediction automatically for NVENC H.264 and HEVC with B-frames disabled. AV1 NVENC retains adaptive B-frames.
 - Resize the preview frame picker, hardware report and settings vertically. The thumbnail grid adjusts to the available space.
 
 ## 10.0.1 — protecting originals
@@ -36,7 +36,7 @@ The first time you select AV1, read the compatibility warning. After five second
 ## Process your first video
 
 1. Drag a clip into **Conversion** or click **Add video**. Use **Add folder** to scan subfolders. Wait for the scan to finish.
-2. Select an available H.265 encoder. Try **Auto** for an initial quality setting. For audio or subtitle changes only, select **Copy video** instead.
+2. Select an available H.265 encoder. Try **Optimal** for an initial quality setting. For audio or subtitle changes only, select **Copy video** instead.
 3. Choose an output folder and check your settings. **Start processing** adds all imported videos if the queue is empty. If jobs already exist, it uses their saved settings. The bottom bar shows progress on every tab.
 
 ### Keep the original video stream
@@ -49,7 +49,7 @@ Clear **Copy video** to apply video effects, burn in subtitles, add intros, outr
 
 Moving the slider to the right raises quality. CQ ranges from 51 on the left to 1 on the right. Lower values usually increase file size. Compare equivalent samples on the same encoder. The rating above the slider is an estimate.
 
-**Auto** runs Optimal in CQ-only mode. Open **Auto quality** for more control. Starting the search stops comparison sample preparation. Use **Apply** to share a result between Conversion and Compare. Saved presets change only when you save them.
+Choose **Quality**, **Optimal** (default) or **Economy** above the codec. Moving the slider switches to manual CQ. For advanced options, open **Auto quality** in Comparison.
 
 - **CQ only** keeps the selected dimensions. The resolution search also tries smaller short edges of 2160, 1440, 1080, 720 and 480 pixels while preserving aspect ratio. Below 480 pixels use CQ only.
 - Maximum quality, optimal and economy target SSIM values of 0.985, 0.960 and 0.920. You can set a custom SSIM or VMAF threshold. Measurements compare 8-bit YUV 4:2:0 frames, so inspect HDR and 10-bit footage manually.
@@ -117,7 +117,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.0.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.0.1/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

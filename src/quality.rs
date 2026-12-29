@@ -76,11 +76,11 @@ pub struct Auto {
     stop: Arc<AtomicBool>,
 }
 pub fn signature(path:&Path,p:&Preset)->String{
-    format!("{path:?}|{:?}",(&p.codec,&p.nvenc_preset,p.improve,p.weighted,p.copy_source_params,&p.resolution_mode,p.width,p.height,&p.fps_mode,p.fps,p.anime))
+    format!("{path:?}|{:?}",(&p.codec,&p.nvenc_preset,p.improve,p.quality_mode,p.copy_source_params,&p.resolution_mode,p.width,p.height,&p.fps_mode,p.fps,p.anime))
 }
 pub fn optimal(path:&Path,p:&Preset,stop:&AtomicBool)->Result<u8>{
     let (tx,_)=mpsc::channel();
-    let rows=search(path.to_owned(),p.clone(),Goal::default(),&tx,stop)?;
+    let rows=search(path.to_owned(),p.clone(),Goal{mode:p.quality_mode.min(2),..Default::default()},&tx,stop)?;
     rows.iter().find(|r|r.pass).map(|r|r.p.cq).context(crate::settings::pick("Автоподбор не достиг цели. Укажите CQ вручную.","Auto quality target not reached. Choose CQ manually."))
 }
 impl Drop for Auto {
@@ -265,9 +265,9 @@ impl Auto {
         self.attempted.clear();
         self.stop.store(true,Ordering::Relaxed);
     }
-    pub fn quick(&mut self){
+    pub fn quick(&mut self,mode:usize){
         self.open=true;
-        self.goal=Goal::default();
+        self.goal=Goal{mode:mode.min(2),..Default::default()};
         self.rows.clear();
         self.status.clear();
         self.quick_requested=true;
@@ -407,7 +407,7 @@ fn quick_applies_optimal_cq_without_resizing(){
     let mut auto=Auto::default();
     auto.goal.resize=true;
     auto.goal.mode=3;
-    auto.quick();
+    auto.quick(1);
     assert_eq!(auto.goal.mode,1);
     assert!(!auto.goal.resize);
     let ctx=egui::Context::default();

@@ -102,7 +102,7 @@ pub fn start_worker(
                 let original_bytes = original_meta.len();
                 let original_modified = original_meta.modified()?;
                 if task.preset.auto_cq && !task.preset.copy_video{
-                    let _=sender.send(WorkerEvent::TaskPhase{id:task.id.clone(),message:crate::settings::pick("Автоподбор CQ · Оптимальный","Auto CQ · Optimal").into()});
+                    let _=sender.send(WorkerEvent::TaskPhase{id:task.id.clone(),message:crate::settings::pick("Автоподбор CQ","Auto CQ").into()});
                     task.preset.cq=crate::quality::optimal(&task.source,&task.preset,&cancel_thread)?;
                 }
                 if !task.preset.copy_video && (task.preset.fps_mode!="source" || task.preset.resolution_mode!="source"){

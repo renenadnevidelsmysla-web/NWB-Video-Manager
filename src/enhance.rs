@@ -192,10 +192,6 @@ impl Pack {
             ui.spinner();
             ui.label(pick("Скачивание и проверка…", "Downloading and verifying…"));
         } else {
-            ui.weak(pick(
-                "Требуются Vulkan, SDR 8 бит и место для временных файлов. На Windows одна минута 1080p60 может занять более 11 ГБ.",
-                "Requires Vulkan, 8-bit SDR and temporary space. One minute of 1080p60 can exceed 11 GB on Windows.",
-            ));
             if ui
                 .button(format!(
                     "{} · {} MiB",

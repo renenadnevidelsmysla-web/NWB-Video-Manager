@@ -35,10 +35,10 @@ pub fn label(c: &str) -> String {
         }
     )
 }
-pub fn extras(c:&str,weighted:bool)->Vec<&'static str>{
+pub fn extras(c:&str)->Vec<&'static str>{
     if c.ends_with("_nvenc"){
         let mut flags=vec!["-multipass","fullres","-rc-lookahead","24","-spatial-aq","1","-temporal-aq","1"];
-        if weighted && !c.starts_with("av1"){
+        if !c.starts_with("av1"){
             flags.extend(["-bf:v:0","0","-weighted_pred","1"]);
         }else{
             flags.extend(["-bf:v:0","3","-b_adapt","1"]);
@@ -57,12 +57,12 @@ pub fn extras(c:&str,weighted:bool)->Vec<&'static str>{
 #[test]
 fn compression_tools_do_not_conflict(){
     for c in ["h264_nvenc","hevc_nvenc","av1_nvenc"]{
-        let p=Preset{codec:c.into(),improve:true,weighted:true,..Default::default()};
+        let p=Preset{codec:c.into(),improve:true,..Default::default()};
         let a=options(&p,"yuv420p");
         assert!(a.iter().any(|s|s=="fullres"));
         assert_eq!(a.iter().any(|s|s=="-weighted_pred"),!c.starts_with("av1"));
         assert_eq!(a.iter().any(|s|s=="-b_adapt"),c.starts_with("av1"));
-        assert!(extras(c,false).contains(&"-b_adapt"));
+        assert!(!options(&Preset{codec:c.into(),..Default::default()},"yuv420p").iter().any(|a|a=="-weighted_pred"));
     }
 }
 pub fn options(p: &Preset, fmt: &str) -> Vec<String> {
@@ -77,7 +77,7 @@ pub fn options(p: &Preset, fmt: &str) -> Vec<String> {
         "-pix_fmt:v:0".into(),
         fmt.into(),
     ];
-    if p.improve{a.extend(extras(c,p.weighted).into_iter().map(str::to_owned));}
+    if p.improve{a.extend(extras(c).into_iter().map(str::to_owned));}
     if c=="libvvenc"{a.extend(["-qp:v:0".into(),q.to_string(),"-preset:v:0".into(),((n-1)*4/6).to_string()]);return a;}
     if c=="libvpx-vp9"{a.extend(["-crf:v:0".into(),q.to_string(),"-b:v:0".into(),"0".into(),"-row-mt".into(),"1".into(),"-cpu-used".into(),(7-n).to_string()]);return a;}
     if c=="libx264"{a.extend(["-crf".into(),q.to_string(),"-preset".into(),["ultrafast","superfast","veryfast","faster","fast","medium","slow"][n-1].into()]);return a;}

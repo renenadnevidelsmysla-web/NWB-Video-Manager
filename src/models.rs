@@ -43,7 +43,7 @@ impl Default for Watermark {
 pub struct Preset {
     pub anime:bool,
     pub improve:bool,
-    pub weighted:bool,
+    #[serde(default="optimal_mode")] pub quality_mode:usize,
     pub auto_cq:bool,
     #[serde(default,skip_serializing_if="Vec::is_empty")]
     pub extra_tracks: Vec<crate::subtitles::Track>,
@@ -95,7 +95,7 @@ impl Default for Preset {
     fn default() -> Self {
         Self {
             name: "Стандарт".into(),
-            anime:false,improve:false,weighted:false,auto_cq:false,extra_tracks:vec![],copy_video:false,smart:false, audio_plan:None,fx: Default::default(),cuts: vec![],
+            anime:false,improve:false,quality_mode:1,auto_cq:false,extra_tracks:vec![],copy_video:false,smart:false, audio_plan:None,fx: Default::default(),cuts: vec![],
             subtitles: Default::default(), track: None,
             codec: "hevc_nvenc".into(),
             cq: 23,
@@ -235,3 +235,5 @@ mod tests {
         assert!(!off.use_outro(999.0));
     }
 }
+
+fn optimal_mode()->usize{1}

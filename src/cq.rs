@@ -84,7 +84,7 @@ pub fn control(ui: &mut egui::Ui, p: &mut Preset, ready: bool) -> bool {
         ui.horizontal_wrapped(|ui| {
             ui.strong("CQ");
             ui.add(egui::DragValue::new(&mut p.cq).range(min..=51));
-            quick = ui
+            quick = ready && ui
                 .add_enabled(ready, egui::Button::new(pick("Авто", "Auto")))
                 .on_hover_text(pick("Оптимальный · Только CQ", "Optimal · CQ only"))
                 .clicked();
