@@ -28,8 +28,17 @@ $env:VK_LOADER_DEBUG = 'error,warn'
 if ($LASTEXITCODE) {throw 'Vulkan unavailable'}
 New-Item -ItemType Directory -Force target/debug/deps | Out-Null
 Copy-Item "$dir/*.dll","$dir/ffmpeg.exe","$dir/ffprobe.exe" target/debug/deps
+$monitor=Start-Job -ScriptBlock {
+    while ($true) {
+        Start-Sleep 20
+        Get-Process video2x,ffmpeg -ErrorAction SilentlyContinue | Select-Object ProcessName,CPU,WorkingSet64 | Format-Table | Out-String
+    }
+}
 cargo +1.95.0 test --locked -- --ignored enhance_export --nocapture
-if ($LASTEXITCODE) { throw 'Video2X stream export failed' }
+$code=$LASTEXITCODE
+Stop-Job $monitor
+Receive-Job $monitor -ErrorAction SilentlyContinue
+if ($code) { throw 'Video2X stream export failed' }
 } finally {
     Remove-ItemProperty -Path $key -Name $env:VK_DRIVER_FILES
 }

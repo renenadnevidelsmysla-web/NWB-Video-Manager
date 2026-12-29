@@ -333,6 +333,7 @@ fn drain(mut pipe:impl std::io::Read+Send+'static)->std::thread::JoinHandle<Stri
         let mut buf=[0;4096];
         while let Ok(n)=pipe.read(&mut buf){
             if n==0{break;}
+            #[cfg(test)] eprint!("{}",String::from_utf8_lossy(&buf[..n]));
             tail.extend_from_slice(&buf[..n]);
             if tail.len()>8192{tail.drain(..tail.len()-8192);}
         }
@@ -435,12 +436,13 @@ pub fn stream(&self,ffmpeg:&Path,_cancel:&AtomicBool)->Result<(Pipeline,Stdio)>{
         {input=group.spawn(stage,cmd)?;}
         #[cfg(windows)]
         {
+            #[cfg(test)] eprintln!("starting {stage}");
             let mut child=cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context(stage)?;
             group.1.push(drain(child.stdout.take().unwrap()));
             group.1.push(drain(child.stderr.take().unwrap()));
             group.0.push((stage,child));
             input=match channel.connect(&mut group.0.last_mut().unwrap().1,_cancel){
-                Ok(stream)=>stream,
+                Ok(stream)=>{#[cfg(test)] eprintln!("connected {stage}");stream},
                 Err(e)=>anyhow::bail!("Video2X {stage}: {e}\n{}",group.diagnostics())
             };
         }
@@ -494,16 +496,26 @@ fn enhance_export() -> Result<()> {
             ..Default::default()
         };
         let output = tmp.path().join(format!("test{i}.mp4"));
+        let cancel=std::sync::Arc::new(AtomicBool::new(false));
+        let flag=cancel.clone();
+        let (done,wait)=mpsc::channel::<()>();
+        std::thread::spawn(move||{
+            if wait.recv_timeout(std::time::Duration::from_secs(180)).is_err(){
+                flag.store(true,std::sync::atomic::Ordering::Relaxed);
+            }
+        });
+        eprintln!("test export {i}");
         media::run_encode(
             &ff,
             &probe,
             &path,
             &p,
             &output,
-            &AtomicBool::new(false),
+            &cancel,
             || {},
-            |_, _| {},
+            |progress, _| eprintln!("encoded {progress}%"),
         )?;
+        let _=done.send(());
         let info = media::probe_media(&output, &probe)?;
         assert_eq!((info.width, info.height), (192, 128));
         assert_eq!(info.audio_streams.len(), 1);

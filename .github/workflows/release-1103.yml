@@ -7,6 +7,7 @@ permissions:
   contents: read
 jobs:
   video2x:
+    timeout-minutes: 12
     runs-on: windows-2022
     steps:
       - uses: actions/checkout@v4
