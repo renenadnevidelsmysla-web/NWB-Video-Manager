@@ -1,4 +1,4 @@
-NWB Video Manager 11.0.2 — Build and packaging
+NWB Video Manager 11.0.3 — Build and packaging
 
 Run commands from the repository root. Use Rust 1.95 and the checked-in lockfile.
 

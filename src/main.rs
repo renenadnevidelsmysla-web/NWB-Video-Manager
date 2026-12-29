@@ -24,6 +24,7 @@ mod media;
 mod smart;
 mod extended;
 mod enhance;
+#[cfg(windows)] mod win_stream;
 mod models;
 mod worker;
 mod performance;

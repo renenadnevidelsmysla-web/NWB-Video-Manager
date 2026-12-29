@@ -1305,7 +1305,7 @@ dependencies = [
 
 [[package]]
 name = "nwb-video"
-version = "11.0.2"
+version = "11.0.3"
 dependencies = [
  "anyhow",
  "dirs",

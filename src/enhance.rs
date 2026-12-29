@@ -4,7 +4,7 @@ use crate::{
     models::Preset,
     settings::pick,
 };
-use std::process::{Child, ChildStdout, Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use anyhow::{Context, Result, ensure};
 use eframe::egui;
 use std::{
@@ -325,7 +325,20 @@ pub fn prepare(
 // Each OS pipe applies backpressure. Keep child handles until the final encoder
 // succeeds, and reap every stage on cancellation, broken pipes or spawn errors.
 #[derive(Default)]
-pub struct Pipeline(Vec<(&'static str,Child)>);
+pub struct Pipeline(Vec<(&'static str,Child)>, Vec<std::thread::JoinHandle<String>>);
+
+fn drain(mut pipe:impl std::io::Read+Send+'static)->std::thread::JoinHandle<String>{
+    std::thread::spawn(move||{
+        let mut tail=Vec::new();
+        let mut buf=[0;4096];
+        while let Ok(n)=pipe.read(&mut buf){
+            if n==0{break;}
+            tail.extend_from_slice(&buf[..n]);
+            if tail.len()>8192{tail.drain(..tail.len()-8192);}
+        }
+        String::from_utf8_lossy(&tail).into_owned()
+    })
+}
 impl Drop for Pipeline {
     fn drop(&mut self){
         for (_,child) in self.0.iter_mut().rev(){let _=child.kill();}
@@ -333,11 +346,16 @@ impl Drop for Pipeline {
     }
 }
 impl Pipeline {
-    fn spawn(&mut self,name:&'static str,mut cmd:Command)->Result<ChildStdout>{
-        let mut child=cmd.stdout(Stdio::piped()).stderr(Stdio::null()).spawn().context(name)?;
+    pub fn diagnostics(&mut self)->String{
+        for (_,child) in &mut self.0{let _=child.kill();let _=child.wait();}
+        self.1.drain(..).filter_map(|h|h.join().ok()).filter(|s|!s.trim().is_empty()).collect::<Vec<_>>().join("\n")
+    }
+    fn spawn(&mut self,name:&'static str,mut cmd:Command)->Result<Stdio>{
+        let mut child=cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context(name)?;
+        self.1.push(drain(child.stderr.take().unwrap()));
         let stream=child.stdout.take().unwrap();
         self.0.push((name,child));
-        Ok(stream)
+        Ok(stream.into())
     }
     pub fn finish(&mut self,cancel:&AtomicBool)->Result<()>{
         for (name,child) in self.0.iter_mut().rev(){
@@ -354,7 +372,7 @@ impl Pipeline {
     }
 }
 impl Prepared{
-pub fn stream(&self,ffmpeg:&Path)->Result<(Pipeline,ChildStdout)>{
+pub fn stream(&self,ffmpeg:&Path,_cancel:&AtomicBool)->Result<(Pipeline,Stdio)>{
     let (exe,base)=paths(&dir()?);
     let mut group=Pipeline::default();
     // Decode B-frames in FFmpeg so Video2X always gets intra-only pictures.
@@ -382,8 +400,14 @@ pub fn stream(&self,ffmpeg:&Path)->Result<(Pipeline,ChildStdout)>{
             c.args(["-c",r#"exec "$@" 3<&0 </dev/null"#,"video2x"]).arg(&exe);
             (c,"/dev/fd/3")
         };
-        cmd.current_dir(&base).stdin(Stdio::from(input))
-            .args(["--no-progress","--log-level","error","-i",src,"-o","pipe:1.mkv"])
+        #[cfg(windows)]
+        let channel=crate::win_stream::Channel::new()?;
+        #[cfg(windows)]
+        let dest=channel.path.as_str();
+        #[cfg(not(windows))]
+        let dest="pipe:1.mkv";
+        cmd.current_dir(&base).stdin(input)
+            .args(["--no-progress","--log-level","error","-i",src,"-o",dest])
             .args([
                 "--no-copy-streams",
                 "-c",
@@ -407,7 +431,19 @@ pub fn stream(&self,ffmpeg:&Path)->Result<(Pipeline,ChildStdout)>{
                     .arg(n.to_string());
             }
         }
-        input=group.spawn(stage,cmd)?;
+        #[cfg(not(windows))]
+        {input=group.spawn(stage,cmd)?;}
+        #[cfg(windows)]
+        {
+            let mut child=cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context(stage)?;
+            group.1.push(drain(child.stdout.take().unwrap()));
+            group.1.push(drain(child.stderr.take().unwrap()));
+            group.0.push((stage,child));
+            input=match channel.connect(&mut group.0.last_mut().unwrap().1,_cancel){
+                Ok(stream)=>stream,
+                Err(e)=>anyhow::bail!("Video2X {stage}: {e}\n{}",group.diagnostics())
+            };
+        }
     }
     Ok((group,input))
 }
@@ -419,6 +455,7 @@ fn enhance_export() -> Result<()> {
     let tmp = tempfile::tempdir()?;
     let ff = media::find_ffmpeg().unwrap();
     let probe = media::find_ffprobe(Some(&ff)).unwrap();
+    let codec=if cfg!(windows){"mpeg4"}else{"libx264"};
     let path = tmp.path().join("sample.mp4");
     ensure!(
         hidden_command(&ff)
@@ -434,7 +471,7 @@ fn enhance_export() -> Result<()> {
                 "-i",
                 "sine=duration=1",
                 "-c:v",
-                "libx264",
+                codec,
                 "-bf",
                 "3",
                 "-c:a",
@@ -446,7 +483,7 @@ fn enhance_export() -> Result<()> {
     );
     for (i, anime, fps) in [(0, false, 10.), (1, true, 5.)] {
         let p = Preset {
-            codec: "libx264".into(),
+            codec: codec.into(),
             improve: true,
             fps_mode: "custom".into(),
             fps,

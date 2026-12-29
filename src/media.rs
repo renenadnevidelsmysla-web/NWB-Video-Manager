@@ -1051,9 +1051,15 @@ fn run_encode_graph(
     mut progress: impl FnMut(u8, f64), allow_zero_copy: bool,
 ) -> Result<()> {
     if let Some(ai)=&timeline.prepared{
-        let (mut group,input)=ai.stream(ffmpeg)?;
-        run_with_input(ffmpeg,&args,total_duration,output,cancel,&mut progress,Stdio::from(input))?;
-        return group.finish(cancel);
+        let (mut group,input)=ai.stream(ffmpeg,cancel)?;
+        let result=run_with_input(ffmpeg,&args,total_duration,output,cancel,&mut progress,input)
+            .and_then(|_|group.finish(cancel));
+        if let Err(e)=result{
+            let log=group.diagnostics();
+            if !log.is_empty() && !cancel.load(Ordering::Relaxed){bail!("Video2X: {log}\n{e:#}");}
+            return Err(e);
+        }
+        return Ok(());
     }
     if preset.copy_video || !preset.codec.ends_with("_nvenc"){return run_encode_attempt(ffmpeg,&args,total_duration,output,cancel,&mut progress);}
     let mut accelerated = args.clone();

@@ -1,6 +1,6 @@
-# NWB Video Manager 11.0.2 — User guide
+# NWB Video Manager 11.0.3 — User guide
 
-## New in 11.0.2
+## New in 11.0.3
 
 - Choose **Quality**, **Optimal** (default) or **Economy** above the codec. Moving the slider switches to manual CQ. For advanced options, open **Auto quality** in Comparison.
 - Resolution and FPS are limited by the smallest short edge and lowest frame rate among the imported videos. **Source** preserves each file’s own values. To increase either setting, open **Settings → Upscaling and higher FPS** and download the optional [Video2X 6.4.0 package](https://github.com/k4yt3x/video2x/releases/tag/6.4.0). NWB checks the SHA-256 digest before extraction. No video is uploaded.
@@ -117,7 +117,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.0.2/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.0.3/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 
