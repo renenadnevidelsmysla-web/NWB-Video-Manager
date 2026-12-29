@@ -753,7 +753,7 @@ impl NwbVideoApp {
                 }
                 if self.preset.copy_video {
                     ui.checkbox(&mut self.preset.smart,"Smart Rendering");
-                    ui.label(crate::settings::pick("Вырезы в H.264 8 бит с постоянной частотой кадров. Без Smart Rendering нужны границы ключевых кадров. Со Smart Rendering перекодируются только неполные группы кадров. Для вырезов установите расширенный FFmpeg.","Cuts require 8-bit CFR H.264 and extended FFmpeg. Use keyframe boundaries or enable Smart Rendering to encode only partial groups of frames."));
+                    ui.label(crate::settings::pick("Использовать в случае, если что-то не получается","Use if something isn’t working"));
                     ui.checkbox(&mut self.preset.copy_source_params,crate::settings::pick("Сохранить метаданные и главы","Keep metadata and chapters"));
                     if !self.preset.subtitles.soft && self.input_paths.iter().any(|p| self.tracks.contains_key(p)) {
                         ui.colored_label(crate::palette::warning(), Preset::copy_error());

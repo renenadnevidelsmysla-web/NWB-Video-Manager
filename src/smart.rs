@@ -1,5 +1,4 @@
-// Closed H.264 GOPs remain compressed. Boundary fragments get their own
-// parameter sets, carried in-band with the avc3 sample entry.
+// Copy complete closed GOPs and encode only the boundary fragments.
 use crate::media::{MediaInfo, hidden_command, output_interruptible};
 use anyhow::{Context, Result, ensure};
 use std::{path::Path, process::Command, sync::atomic::AtomicBool};
@@ -25,11 +24,14 @@ pub fn render(
     smart: bool,
 ) -> Result<usize> {
     ensure!(
-        info.video_codec == "h264"
-            && info.pix_fmt == "yuv420p"
+        matches!(info.video_codec.as_str(), "h264" | "hevc" | "av1")
+            && matches!(
+                info.pix_fmt.as_str(),
+                "yuv420p" | "yuv422p" | "yuv420p10le" | "yuv422p10le"
+            )
             && info.rotation == 0.
             && info.fps > 0.,
-        "Smart Rendering: H.264 8-bit 4:2:0 CFR without rotation required. Use full encoding."
+        "Smart Rendering: H.264, HEVC or AV1, 8/10-bit 4:2:0 or 4:2:2 CFR without rotation required. Use full encoding."
     );
     let fps = info.fps;
     let data = run(
@@ -95,7 +97,10 @@ pub fn render(
             if lo >= hi {
                 continue;
             }
-            let name = format!("gop{count}.mp4");
+            // HEVC needs the parameter sets of each original/re-encoded GOP in-band.
+            let hevc = info.video_codec == "hevc";
+            let ext = if hevc { "ts" } else { "mp4" };
+            let name = format!("gop{count}.{ext}");
             let mut cmd = hidden_command(ff);
             cmd.args([
                 "-nostdin",
@@ -117,24 +122,50 @@ pub fn render(
             if copy {
                 cmd.args(["-c:v", "copy"]);
             } else {
-                cmd.args([
-                    "-c:v",
-                    "libx264",
-                    "-preset",
-                    "fast",
-                    "-crf",
-                    "16",
-                    "-pix_fmt",
-                    "yuv420p",
-                    "-x264-params",
-                    "open-gop=0:repeat-headers=1",
-                ]);
+                cmd.args(["-pix_fmt", &format!("+{}", info.pix_fmt)]);
+                match info.video_codec.as_str() {
+                    "hevc" => cmd.args([
+                        "-c:v",
+                        "libx265",
+                        "-preset",
+                        "fast",
+                        "-crf",
+                        "18",
+                        "-x265-params",
+                        "open-gop=0:repeat-headers=1:log-level=error",
+                    ]),
+                    "av1" => cmd.args([
+                        "-c:v",
+                        "libaom-av1",
+                        "-cpu-used",
+                        "6",
+                        "-crf",
+                        "20",
+                        "-b:v",
+                        "0",
+                        "-row-mt",
+                        "1",
+                        "-lag-in-frames",
+                        "0",
+                    ]),
+                    _ => cmd.args([
+                        "-c:v",
+                        "libx264",
+                        "-preset",
+                        "fast",
+                        "-crf",
+                        "16",
+                        "-x264-params",
+                        "open-gop=0:repeat-headers=1",
+                    ]),
+                };
             }
-            run(
-                cmd.args(["-video_track_timescale", "90000"])
-                    .arg(dir.join(&name)),
-                stop,
-            )?;
+            if hevc {
+                cmd.args(["-bsf:v", "hevc_mp4toannexb", "-f", "mpegts"]);
+            } else {
+                cmd.args(["-video_track_timescale", "90000"]);
+            }
+            run(cmd.arg(dir.join(&name)), stop)?;
             list += &format!("file {name}\nduration {:.9}\n", (hi - lo) as f64 / fps);
             total += hi - lo;
             count += 1;
@@ -149,9 +180,17 @@ pub fn verify(
     probe: &Path,
     path: &Path,
     expected: usize,
-    fps: f64,
+    source: &MediaInfo,
     stop: &AtomicBool,
 ) -> Result<()> {
+    let fps = source.fps;
+    let out = crate::media::probe_media_interruptible(path, probe, Some(stop))?;
+    ensure!(
+        out.video_codec == source.video_codec
+            && out.pix_fmt == source.pix_fmt
+            && (out.width, out.height) == (source.width, source.height),
+        "Smart Rendering: output format changed"
+    );
     run(
         hidden_command(ff)
             .args([
@@ -322,5 +361,93 @@ fn cpu_roundtrip() -> Result<()> {
         run_encode(&ff, &probe, &src, &p, &dst, &stop, || {}, |_, _| {})?;
         assert_eq!(probe_media(&dst, &probe)?.video_codec, expected);
     }
+    Ok(())
+}
+
+#[test]
+#[ignore = "requires extended FFmpeg"]
+fn formats() -> Result<()> {
+    use crate::{media::*, models::Preset};
+    let ff = find_ffmpeg().unwrap();
+    let probe = find_ffprobe(Some(&ff)).unwrap();
+    let dir = tempfile::tempdir()?;
+    let src = dir.path().join("input.mp4");
+    let stop = AtomicBool::new(false);
+    let dst = dir.path().join("output.mp4");
+    let mut failures = vec![];
+    for codec in ["libx265", "libaom-av1", "libx264"] {
+        for fmt in ["yuv420p", "yuv420p10le", "yuv422p", "yuv422p10le"] {
+            let mut cmd = hidden_command(&ff);
+            cmd.args([
+                "-y",
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                &format!("testsrc2=size=160x96:rate=20,format={fmt}"),
+                "-t",
+                "4",
+                "-c:v",
+                codec,
+                "-g",
+                "20",
+            ]);
+            match codec {
+                "libx265" => cmd.args(["-x265-params", "open-gop=0:scenecut=0:log-level=error"]),
+                "libaom-av1" => cmd.args(["-cpu-used", "7", "-crf", "34"]),
+                _ => cmd.args(["-sc_threshold", "0"]),
+            };
+            run(cmd.arg(&src), &stop)?;
+            let p = Preset {
+                copy_video: true,
+                smart: true,
+                cuts: vec![(1.35, 2.4)],
+                ..Default::default()
+            };
+            if let Err(e) = run_encode(&ff, &probe, &src, &p, &dst, &stop, || {}, |_, _| {}) {
+                eprintln!("{codec}/{fmt}: {e:#}");
+                failures.push((codec, fmt));
+                continue;
+            }
+            let hashes = |path: &Path| -> Result<Vec<String>> {
+                let data = run(
+                    hidden_command(&ff)
+                        .arg("-v")
+                        .arg("error")
+                        .arg("-i")
+                        .arg(path)
+                        .args([
+                            "-map",
+                            "0:V:0",
+                            "-fps_mode",
+                            "passthrough",
+                            "-f",
+                            "framemd5",
+                            "-",
+                        ]),
+                    &stop,
+                )?;
+                Ok(String::from_utf8(data)?
+                    .lines()
+                    .filter(|l| !l.starts_with('#'))
+                    .map(|l| l.rsplit(',').next().unwrap().trim().into())
+                    .collect())
+            };
+            let orig = hashes(&src)?;
+            let out = hashes(&dst)?;
+            if out.len() != 59
+                || orig[..20] != out[..20]
+                || orig[60..] != out[39..]
+                || probe_media(&dst, &probe)?.pix_fmt != fmt
+            {
+                failures.push((codec, fmt));
+                eprintln!("{codec}/{fmt}: decoded frames mismatch");
+            } else {
+                eprintln!("{codec}/{fmt} OK");
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:?}");
     Ok(())
 }

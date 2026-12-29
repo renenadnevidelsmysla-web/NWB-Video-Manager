@@ -1,4 +1,4 @@
-# NWB Video Manager 6.4.0 — User guide
+# NWB Video Manager 6.4.1 — User guide
 
 ## Installation and first launch
 
@@ -94,7 +94,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v6.4.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v6.4.1/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 
@@ -103,5 +103,5 @@ After building, use a short disposable clip to test both automatic quality modes
 In Settings click **↓ FFmpeg** to download the optional GPL build from FFmpeg-Builds on GitHub (199 MiB Windows, 63 MiB Linux). NWB checks SHA-256 before extraction and stores the tools under VideoForge in your user configuration directory. The standard H.265/AV1 tools stay in place. Requires curl and tar, plus certutil on Windows or sha256sum on Linux.
 
 - Enable **Experimental codecs** for hardware H.264 and CPU x264, VP9 (libvpx), H.266 (VVenC). Only working encoders can be selected. VVC playback support varies.
-- Use **Copy video** for cuts at keyframes. Enable **Smart Rendering** under it for other cuts. Only partial GOPs are encoded with x264. Complete GOPs are copied. The application decodes the result to check splices before saving. Audio is re-encoded for cuts.
-- This first implementation supports unrotated H.264 CFR 8-bit 4:2:0 without embedded subtitles. External soft subtitles can be retimed. For other sources, transitions, effects or failed timing checks, disable Copy video and use full encoding. A short selection may contain no complete GOP.
+- Use **Copy video** for cuts at keyframes. Enable **Smart Rendering** under it for other cuts. Only partial GOPs are encoded with x264, x265 or libaom-av1 according to the source. Complete GOPs are copied. The application decodes the result to check splices before saving. Audio is re-encoded for cuts.
+- Supported sources are H.264, HEVC and AV1, 8 or 10 bits, 4:2:0 or 4:2:2, with constant frame rate, closed GOPs, no rotation and no embedded subtitles. External soft subtitles can be retimed. For other sources, transitions, effects or failed timing checks, disable Copy video and use full encoding. A short selection may contain no complete GOP.

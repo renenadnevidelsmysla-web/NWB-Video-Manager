@@ -856,7 +856,10 @@ fn build_timeline_command(
 
     if preset.copy_video {
         args.extend(["-c:v".into(),"copy".into()]);
-        if splice {args.extend(["-tag:v".into(),"avc3".into()]);}
+        if splice {
+            let tag=match main_info.video_codec.as_str(){"hevc"=>"hev1","av1"=>"av01",_=>"avc3"};
+            args.extend(["-tag:v".into(),tag.into()]);
+        }
     } else {
     args.extend(crate::hardware::options(preset,output_pix_fmt));
     args.extend(["-r:v:0".into(),format!("{fps}")]);
@@ -985,7 +988,7 @@ pub fn run_encode(
     }else{None};
     let expect_subs=args.iter().filter(|a|a.starts_with("-disposition:s:")).count();
     run_encode_graph(ffmpeg, ffprobe, &timeline, preset, args, total_duration, output, cancel, &mut progress, true)?;
-    if let Some(n)=expected{crate::smart::verify(ffmpeg,ffprobe,output,n,timeline.main.fps,cancel)?;}
+    if let Some(n)=expected{crate::smart::verify(ffmpeg,ffprobe,output,n,&timeline.main,cancel)?;}
     if expect_subs>0 {
         let check=output_interruptible(hidden_command(ffprobe).args(["-v","error","-select_streams","s","-show_entries","stream=codec_name","-of","csv=p=0"]).arg(output),Some(cancel))?;
         if !check.status.success() || String::from_utf8_lossy(&check.stdout).lines().filter(|s|s.trim()=="mov_text").count()<expect_subs {
