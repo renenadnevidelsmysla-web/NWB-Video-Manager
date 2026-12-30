@@ -44,16 +44,6 @@ impl Goal {
     fn threshold(self) -> f64 {
         [0.985, 0.975, 0.92, self.mb * 1048576., self.ssim, self.vmaf][self.mode]
     }
-    // Apply the margin once, before estimating size or handing CQ to the queue.
-    fn output_cq(self, tested: u8) -> u8 {
-        if self.mode <= 2 {
-            ((u16::from(tested) * 9 + 5) / 10).clamp(1, 51) as u8
-        } else {
-            tested
-        }
-    }
-    // Stop at the last probe that still rounds to an acceptable output CQ.
-    // Use the same quality bands as the slider, including its AV1 scale.
     fn probe_ceiling(self, p: &Preset) -> i32 {
         let limits = crate::cq::limits(p);
         // For AV1, use the two highest bands to keep Optimal at CQ 36.
@@ -63,8 +53,28 @@ impl Goal {
             (1, false) => limits[1],
             _ => return 51,
         };
-        let last = (1u8..=51).rev().find(|&q| self.output_cq(q) <= max_output);
-        i32::from(last.unwrap_or(1))
+        i32::from(max_output)
+    }
+    fn next_probe(self, low: i32, high: i32, passed: bool) -> Option<i32> {
+        // Keep a measured passing CQ if only one potentially better step remains.
+        if low > high || (self.mode <= 2 && passed && low == high) {
+            return None;
+        }
+        Some(if low == 1 && high >= 26 { 26 } else { (low + high) / 2 })
+    }
+    fn scenes(self, times: &[f64], mut sample: impl FnMut(usize, f64) -> Result<f64>) -> Result<f64> {
+        let mut worst = f64::INFINITY;
+        let mut sum = 0.;
+        for (index, &fraction) in times.iter().enumerate() {
+            let score = sample(index, fraction)?;
+            ensure!(score.is_finite(), "Invalid quality measurement");
+            if self.mode <= 2 && !self.pass(score, 0) {
+                return Ok(score);
+            }
+            worst = worst.min(score);
+            sum += score;
+        }
+        Ok(if self.mode <= 2 { worst } else { sum / times.len() as f64 })
     }
     fn pass(self, score: f64, size: u64) -> bool {
         if self.mode == 3 {
@@ -77,7 +87,6 @@ impl Goal {
 struct Row {
     p: Preset,
     score: f64,
-    tested_cq: u8,
     estimate: Option<media::SizeEstimate>,
     pass: bool,
 }
@@ -272,13 +281,11 @@ fn search(
         } else { None };
         let ceiling = goal.probe_ceiling(&p);
         let mut low = 1i32;
-        let mut high = 51i32;
+        let mut high = ceiling;
         let mut best = None;
         let mut last = None;
-        while low <= high {
+        while let Some(cq) = goal.next_probe(low, high, best.is_some()) {
             ensure!(!stop.load(Ordering::Relaxed), crate::settings::text("Подбор отменён"));
-            // Preserve shared binary-search probes until a profile hits its limit.
-            let cq = ((low + high) / 2).min(ceiling);
             p.cq = cq as u8;
             let _ = tx.send(Event::Status(crate::local_format!("Проверка   {side}p   ·   CQ {cq}","{nwb_part0}   {side}{nwb_part2} {cq}",[nwb_part0="Testing",nwb_part2="p   ·   CQ"])));
             let mut score = 0.;
@@ -288,27 +295,26 @@ fn search(
             } else {
                 base.cq = p.cq;
                 base.resolution_mode = p.resolution_mode.clone();
-                let mut measure = || -> Result<f64> {
-                    let times: &[f64] = if info.video_duration <= 6. { &[0.] } else { &[0.18, 0.68] };
-                    let mut sum = 0.;
-                    for &fraction in times {
+                let times: &[f64] = if info.video_duration <= 6. { &[0.] } else { &[0.18, 0.68] };
+                score = goal.scenes(times, |index, fraction| {
+                    ensure!(!stop.load(Ordering::Relaxed), crate::settings::text("Подбор отменён"));
+                    let mut measure = || -> Result<f64> {
                         let t = fraction * (info.video_duration - 3.).max(0.);
                         if inline {
                             match loopback(&exe,&path,&base,&timeline,t,dir.path(),rw,rh,fps,stop) {
-                                Ok(value) => {sum += value; continue;}
+                                Ok(value) => return Ok(value),
                                 Err(e) if stop.load(Ordering::Relaxed) => return Err(e),
                                 // Older FFmpeg or an unsupported loopback decoder.
                                 Err(_) => inline = false,
                             }
                         }
                         media::encode_sample(&exe,&probe,&timeline,&path,&base,t,3.,&clip,stop)?;
-                        sum += metric(&exe,&path,&clip,t,rw,rh,fps,goal.mode==5,stop)?;
-                    }
-                    Ok(sum / times.len() as f64)
-                };
-                score = if let Some(key) = &cache {
-                    measured(&(key.clone(),p.cq), measure)?
-                } else { measure()? };
+                        metric(&exe,&path,&clip,t,rw,rh,fps,goal.mode==5,stop)
+                    };
+                    if let Some(key) = &cache {
+                        measured(&(format!("{key}|scene={index}"),p.cq), measure)
+                    } else { measure() }
+                })?;
             }
             let pass = goal.pass(score, size.as_ref().map_or(0, |x| x.bytes));
             let value = (p.clone(), score, size);
@@ -327,11 +333,7 @@ fn search(
             }
         }
         let pass = best.is_some();
-        let (mut p, score, size) = best.or(last).context(crate::settings::text("Нет проб"))?;
-        let tested_cq = p.cq;
-        if pass {
-            p.cq = goal.output_cq(tested_cq);
-        }
+        let (p, score, size) = best.or(last).context(crate::settings::text("Нет проб"))?;
         // Quick mode has a single candidate. Conversion estimates its size
         // independently after applying CQ. Queue jobs need only the CQ.
         let estimate = match size {
@@ -343,7 +345,6 @@ fn search(
             p,
             estimate,
             score,
-            tested_cq,
             pass,
         });
     }
@@ -450,9 +451,7 @@ impl Auto {
  for(i,r)in self.rows.iter().enumerate(){ui.horizontal_wrapped(|ui|{
  let Some(e)=&r.estimate else{return};
  ui.label(format!("{} × {}   CQ {}   ≈ {}   {:+.1}%",e.width,e.height,r.p.cq,media::size_text(e.bytes),100.*(e.bytes as f64/e.original_bytes.max(1) as f64-1.)));
- if r.tested_cq != r.p.cq {
-     ui.label(format!("SSIM {:.4} (CQ {})", r.score, r.tested_cq));
- } else if self.goal.mode!=3 {
+ if self.goal.mode!=3 {
      ui.label(format!("{} {:.4}",if self.goal.mode==5{"VMAF"}else{"SSIM"},r.score));
  }
  if !r.pass{ui.label(crate::settings::text("Цель не достигнута"));}else if ui.button(if Some(i)==recommended{crate::settings::text("Применить рекомендованный")}else{crate::settings::text("Применить")}).clicked(){apply=Some(r.p.clone());}
@@ -472,24 +471,43 @@ impl Auto {
     }
 }
 #[test]
-fn quality_margin_only_for_builtin_profiles() {
+fn scene_thresholds_and_search_bounds() -> Result<()> {
+    let goal = Goal::default();
+    let scores = [0.990, 0.960];
+    assert_eq!(goal.scenes(&[0.,1.], |i,_| Ok(scores[i]))?, 0.960);
+    assert_eq!(goal.scenes(&[0.,1.], |i,_| { assert_eq!(i,0); Ok(0.960) })?, 0.960);
+    let custom = Goal { mode: 4, ..goal };
+    assert!((custom.scenes(&[0.,1.], |i,_| Ok(scores[i]))? - 0.975).abs() < 1e-8);
     for mode in 0..=5 {
-        let goal = Goal { mode, ..Default::default() };
-        assert_eq!(goal.output_cq(35), if mode <= 2 { 32 } else { 35 });
-        assert_eq!(goal.output_cq(51), if mode <= 2 { 46 } else { 51 });
-        for cq in 1..=51 {
-            let out = goal.output_cq(cq);
-            assert!((1..=cq).contains(&out));
-            if mode > 2 { assert_eq!(out, cq); }
+        let g = Goal { mode, ..goal };
+        for codec in crate::hardware::CODECS {
+            let cap = g.probe_ceiling(&Preset { codec: codec.into(), ..Default::default() });
+            for boundary in 0..=52 {
+                let (mut lo, mut hi, mut best, mut count) = (1, cap, None, 0);
+                while let Some(q) = g.next_probe(lo, hi, best.is_some()) {
+                    count += 1;
+                    assert!(count <= 6 && (lo..=hi).contains(&q));
+                    let pass = if mode == 3 { q >= boundary } else { q <= boundary };
+                    if pass { best = Some(q); }
+                    if pass == (mode == 3) { hi = q-1; } else { lo = q+1; }
+                }
+                if mode == 3 {
+                    assert_eq!(best, (boundary <= cap).then_some(boundary.max(1)));
+                } else {
+                    let delta = boundary.min(cap) - best.unwrap_or(0);
+                    assert_eq!(best.is_some(), boundary > 0);
+                    assert!(delta == 0 || (mode <= 2 && delta == 1));
+                }
+            }
         }
     }
+    Ok(())
 }
 #[test]
 fn optimal_threshold_and_profile_limits() {
     let optimal = Goal::default();
     assert!(!optimal.pass(0.9749, 0));
     assert!(optimal.pass(0.975, 0));
-    assert_eq!(optimal.output_cq(47), 42);
     for codec in crate::hardware::CODECS {
         let p = Preset { codec: codec.into(), ..Default::default() };
         let (quality, balanced) = if codec.starts_with("av1_") { (30, 36) } else { (28, 32) };
@@ -501,8 +519,7 @@ fn optimal_threshold_and_profile_limits() {
                 continue;
             }
             let limit = if mode == 0 { quality } else { balanced };
-            assert_eq!(goal.output_cq(last), limit, "{codec}");
-            assert!(goal.output_cq(last + 1) > limit);
+            assert_eq!(last, limit, "{codec}");
         }
     }
 }
@@ -585,8 +602,7 @@ fn quick_matches_full_search_on_two_windows() -> Result<()> {
     p.auto_cq = false;
     let full = search(path,p,Goal::default(),&tx,&stop)?;
     assert!(quick[0].pass && full[0].pass);
-    assert_eq!(quick[0].p.cq, Goal::default().output_cq(quick[0].tested_cq));
-    assert!(quick[0].p.cq < quick[0].tested_cq);
+    assert!(quick[0].score >= 0.975 && quick[0].p.cq <= 32);
     assert_eq!(quick[0].p.cq, full[0].p.cq);
     assert_eq!(quick[0].score, full[0].score);
     assert!(quick[0].estimate.is_none() && full[0].estimate.is_some());
