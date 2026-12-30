@@ -20,6 +20,9 @@ pub(crate) fn shortcuts(ui:&egui::Ui)->bool {
 
 #[derive(Default)]
 struct ProbeCache {
+    // Shared only by sessions for the current video. Avoid retrying a failed
+    // CUDA setup on every seek (e.g. unsupported codec on older GPUs).
+    cuda_failed: AtomicBool,
     entry: Mutex<Option<(PathBuf,u64,std::time::SystemTime,Arc<MediaInfo>)>>,
 }
 impl ProbeCache {
@@ -29,6 +32,7 @@ impl ProbeCache {
             && p==source && size==*n && time==*t {return Ok(info.clone());}
         let info=Arc::new(probe_media_interruptible(source,probe,Some(stop))?);
         if let Some((size,time))=stamp && !stop.load(Ordering::Acquire){
+            self.cuda_failed.store(false, Ordering::Relaxed);
             *self.entry.lock().unwrap()=Some((source.to_owned(),size,time,info.clone()));
         }
         Ok(info)
@@ -52,6 +56,10 @@ struct Display {
 // A single replaceable frame keeps memory bounded if the UI stalls.
 #[derive(Default)]
 struct Session {
+    repaint: Option<egui::Context>,
+    target: Option<(u32,u32)>,
+    #[cfg(test)]
+    decoded: std::sync::atomic::AtomicUsize,
     probe:Arc<ProbeCache>,
     audition:Vec<crate::audio::Track>,
     fx:crate::studio::Fx,
@@ -77,6 +85,11 @@ impl Session {
             .spawn()?;
         crate::performance::child(&child);
         let output = child.stdout.take().unwrap();
+        if self.stopped() {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("Остановлено");
+        }
         list.push(child);
         Ok(output)
     }
@@ -88,7 +101,11 @@ impl Session {
     }
     fn cancel(&self) {
         self.stop.store(true, Ordering::Release);
-        self.kill();
+        // The decoder thread reaps processes. Never wait for a driver to
+        // tear down a CUDA context on the UI thread during a seek.
+        if let Ok(mut children) = self.children.try_lock() {
+            for c in children.iter_mut() { let _ = c.kill(); }
+        }
     }
 }
 
@@ -133,9 +150,9 @@ impl Sound {
             pipe,
         })
     }
-    // One 40 ms block per frame at 25 fps.
+    // 20 ms of stereo PCM, independent of the video frame rate.
     fn next(&mut self, session: &Session) -> bool {
-        let mut bytes = [0u8; 7680];
+        let mut bytes = [0u8; 3840];
         let mut used = 0;
         while used < bytes.len() {
             match self.pipe.read(&mut bytes[used..]) {
@@ -146,7 +163,7 @@ impl Sound {
         if used < 4 {
             return false;
         }
-        while self.sink.len() >= 2 && !session.stopped() {
+        while self.sink.len() >= 3 && !session.stopped() {
             thread::sleep(Duration::from_millis(3));
         }
         let data: Vec<i16> = bytes[..used / 4 * 4]
@@ -169,6 +186,34 @@ pub struct Reference {
     pub manual: bool,
     pub fps: f64,
 }
+// Feed PCM on its own sample clock. A short lead absorbs scheduling jitter
+// without making fractional frame rates accumulate audio drift.
+fn pace(s: &Session, clock: Instant, due: Duration, sound: &mut Option<Sound>,
+        fed: &mut Duration, audio_error: &mut bool) {
+    let block = Duration::from_millis(20);
+    while !s.stopped() {
+        let now = clock.elapsed();
+        if let Some(a) = sound.as_mut() {
+            if *fed <= now.min(due) + block {
+                if a.next(s) {
+                    *fed += block;
+                } else {
+                    *audio_error = fed.is_zero();
+                    *sound = None;
+                }
+                continue;
+            }
+        }
+        if now >= due { break; }
+        thread::sleep((due - now).min(block));
+    }
+}
+
+fn preview_bounds(width: f32, height: f32, scale: f32) -> (u32,u32) {
+    let bound = |v: f32, max: u32| ((v * scale).ceil() as u32).clamp(2, max) & !1;
+    (bound(width,960), bound(height,540))
+}
+
 fn decode(
     s: &Session,
     path: PathBuf,
@@ -182,13 +227,16 @@ fn decode(
     let probe = find_ffprobe(Some(&exe)).context(crate::settings::text("Нет ffprobe"))?;
     let info=s.probe.get(&path,&probe,&s.stop)?;
     let fx=&s.fx;
+    let fps = if info.fps.is_finite() && info.fps > 0. { info.fps } else { 30. };
+    let rate = rate_arg(fps);
+    let (tw, th) = s.target.unwrap_or((960,540));
     let (w, h) = if *fx!=Default::default(){
-        let (a,b)=fx.geometry(&info);let k=(960./a).min(540./b);
+        let (a,b)=fx.geometry(&info);let k=(tw as f64/a).min(th as f64/b);
         (((a*k/2.).round() as u32).max(1)*2,((b*k/2.).round()as u32).max(1)*2)
     }else if reference.is_some() {
         fit_dimensions(&info, 1920, 1080)
     } else {
-        fit_dimensions(&info, 960, 540)
+        fit_dimensions(&info, tw, th)
     };
     let (render_w, render_h) = if let Some((_, _, mode, short)) = &overlay {
         let canvas = crate::models::Preset {
@@ -220,7 +268,8 @@ fn decode(
         if s.stopped() {
             return Ok(());
         }
-        if gpu && (*fx!=Default::default()||reference.is_some() || !cuda_scale_eligible(&info)) {
+        if gpu && (s.probe.cuda_failed.load(Ordering::Relaxed) || !fx.filters(&info).is_empty()
+            || reference.is_some() || !cuda_scale_eligible(&info)) {
             continue;
         }
         let input = |cuda: bool| {
@@ -243,19 +292,19 @@ fn decode(
                 "nv12"
             };
             format!(
-                "scale_cuda={render_w}:{render_h}:format={fmt},hwdownload,format={fmt},setsar=1,fps=25:round=up"
+                "scale_cuda={render_w}:{render_h}:format={fmt}:interp_algo=bilinear,hwdownload,format={fmt},setsar=1"
             )
         } else {
             format!(
-                "{}scale={render_w}:{render_h}:flags=bilinear,setsar=1,fps=25:round=up",
-                info.legacy_rotation_filter()
+                "{}{}scale={render_w}:{render_h}:flags=bilinear,setsar=1",
+                info.legacy_rotation_filter(), fx.filters(&info)
             )
         };
-        let filter=if *fx!=Default::default(){
-            let timing=if still{String::new()}else{format!(",setpts=(PTS-STARTPTS)/{},fps=25:round=up",fx.speed)};
-            format!("{}{}scale={w}:{h}:flags=bilinear,setsar=1{timing}",info.legacy_rotation_filter(),fx.filters(&info))
-        }else{filter};
-        let filter=if still && reference.is_none(){filter.replace(",fps=25:round=up","")}else{filter};
+        // Rawvideo carries no timestamps. Normalize VFR to the source mean
+        // cadence, keeping NTSC fractions. Speed is handled by the player clock.
+        let filter = if still { filter } else {
+            format!("{filter},fps={rate}:round=near")
+        };
         let filter = if let (Some((track, style, _, _)), Some(dir)) = (&overlay, &temp) {
             let mut layers=Vec::new();
             for (i,t) in track.iter().enumerate(){
@@ -283,7 +332,7 @@ fn decode(
             }
             cmd.arg("-i").arg(&r.source);
             let graph = format!(
-                "[1:V:0]setpts=PTS-STARTPTS,{}scale={w}:{h}:flags=lanczos,setsar=1,fps={},trim=start={start:.9},setpts=PTS-STARTPTS,fps=25:round=up,format=rgb24[a];[0:V:0]setpts=PTS-STARTPTS,trim=start={start:.9},setpts=PTS-STARTPTS,scale={w}:{h}:flags=lanczos,setsar=1,fps=25:round=up,format=rgb24[b];[a][b]hstack=shortest=1[out]",
+                "[1:V:0]setpts=PTS-STARTPTS,{}scale={w}:{h}:flags=lanczos,setsar=1,fps={},trim=start={start:.9},setpts=PTS-STARTPTS,fps={rate}:round=near,format=rgb24[a];[0:V:0]setpts=PTS-STARTPTS,trim=start={start:.9},setpts=PTS-STARTPTS,scale={w}:{h}:flags=lanczos,setsar=1,fps={rate}:round=near,format=rgb24[b];[a][b]hstack=shortest=1[out]",
                 r.rotation, r.fps
             );
             cmd.args(["-filter_complex", &graph, "-map", "[out]", "-an"]);
@@ -291,7 +340,9 @@ fn decode(
         } else {
             cmd.args(["-map", "0:V:0", "-an", "-vf", &filter]);
         }
+        if still { cmd.args(["-frames:v", "1"]); }
         let mut pipe = s.pipe(cmd.args([
+            "-fps_mode", "passthrough",
             "-pix_fmt",
             "rgb24",
             "-threads:v",
@@ -305,12 +356,15 @@ fn decode(
         let mut pixels = vec![0; w as usize * h as usize * 3];
         let mut count = 0u64;
         let mut clock = Instant::now();
+        let mut fed = Duration::ZERO;
+        let mut last_presented = Duration::ZERO;
+        let step = 1. / (fps * fx.speed.clamp(0.5, 2.));
         while pipe.read_exact(&mut pixels).is_ok() {
             if s.stopped() {
                 return Ok(());
             }
             if !still {
-                let t = start + count as f64 *fx.speed / 25.;
+                let t = start + count as f64 / fps;
                 let jump = s
                     .skips
                     .lock()
@@ -329,28 +383,44 @@ fn decode(
                 sound = Sound::open(s, &mut cmd).ok();
                 audio_error = sound.is_none();
             }
-            if let Some(a) = sound.as_mut() {
-                if !a.next(s) {
-                    audio_error = count == 0;
-                    sound = None;
-                }
-            }
+            #[cfg(test)]
+            s.decoded.fetch_add(1, Ordering::Relaxed);
             if count == 0 {
+                // Initial audio pipe startup can take longer than a frame.
+                pace(s, Instant::now(), Duration::ZERO, &mut sound, &mut fed, &mut audio_error);
                 clock = Instant::now();
             }
-            let elapsed = Duration::from_millis(count * 40);
-            if let Some(wait) = elapsed.checked_sub(clock.elapsed()) {
-                thread::sleep(wait);
+            let elapsed = Duration::from_secs_f64(count as f64 * step);
+            let position = start + count as f64 / fps;
+            count += 1;
+            // Do not spend CPU time expanding stale RGB frames when behind.
+            // Still publish regularly under sustained overload.
+            // Recover from a long stall (driver startup, suspend or slow IO)
+            // without treating the entire rest of the video as late.
+            if clock.elapsed() > elapsed + Duration::from_millis(150) {
+                clock = Instant::now() - elapsed;
+                last_presented = Duration::ZERO;
+            }
+            let now = clock.elapsed();
+            if !still && count > 1 && now > elapsed + Duration::from_secs_f64(step)
+                && now.saturating_sub(last_presented) < Duration::from_millis(50)
+                && position + 1. / fps < duration {
+                pace(s, clock, elapsed, &mut sound, &mut fed, &mut audio_error);
+                continue;
             }
             let frame = egui::ColorImage::from_rgb([w as usize, h as usize], &pixels);
+            pace(s, clock, elapsed, &mut sound, &mut fed, &mut audio_error);
+            if s.stopped() { return Ok(()); }
+            last_presented = clock.elapsed();
             let mut d = s.display.lock().unwrap();
             d.frame = Some(frame);
-            d.position = start + elapsed.as_secs_f64()*fx.speed;
+            d.position = position;
             d.status.clear();
             if audio_error {
                 d.status.push_str(crate::settings::text("Звук недоступен"));
             }
-            count += 1;
+            drop(d);
+            if let Some(ctx) = &s.repaint { ctx.request_repaint(); }
             if still {
                 return Ok(());
             }
@@ -358,8 +428,10 @@ fn decode(
         if s.stopped() {
             return Ok(());
         }
-        let next = start + count as f64 *fx.speed / 25.;
+        let next = start + count as f64 / fps;
         if count > 0 && (!gpu || next + 0.12 >= duration) {
+            let end = Duration::from_secs_f64(count as f64 * step);
+            pace(s, clock, end, &mut sound, &mut fed, &mut audio_error);
             if let Some(a) = sound.as_ref() {
                 while !a.sink.empty() && !s.stopped() {
                     thread::sleep(Duration::from_millis(4));
@@ -370,6 +442,9 @@ fn decode(
             }
             return Ok(());
         }
+        if gpu && count == 0 && !s.stopped() && start + 0.12 < duration {
+            s.probe.cuda_failed.store(true, Ordering::Relaxed);
+        }
         s.kill();
         sound = None;
         start = next;
@@ -379,6 +454,8 @@ fn decode(
 
 #[derive(Default)]
 pub struct Player {
+    repaint: Option<egui::Context>,
+    target: Option<(u32,u32)>,
     probe:Arc<ProbeCache>,
     summary:Arc<String>,
     audition:Vec<crate::audio::Track>,
@@ -478,7 +555,7 @@ impl Player {
         let Some(path) = self.source.clone() else {
             return;
         };
-        let s = Arc::new(Session{probe:self.probe.clone(),audition:self.audition.clone(),fx:self.fx.clone(),..Default::default()});
+        let s = Arc::new(Session{repaint:self.repaint.clone(),target:self.target,probe:self.probe.clone(),audition:self.audition.clone(),fx:self.fx.clone(),..Default::default()});
         s.volume
             .store(self.volume.unwrap_or(100), Ordering::Relaxed);
         *s.skips.lock().unwrap() = self.skips.clone();
@@ -495,6 +572,8 @@ impl Player {
                 d.status = e.to_string();
             }
             d.finished = true;
+            drop(d);
+            if let Some(ctx) = &s.repaint { ctx.request_repaint(); }
         });
     }
     pub fn show(&mut self, ui: &mut egui::Ui, path: Option<&PathBuf>, width: f32) {
@@ -521,6 +600,9 @@ impl Player {
         });
     }
     fn render_player(&mut self,ui:&mut egui::Ui,path:Option<&PathBuf>,width:f32,height:f32,overlay:Option<crate::subtitles::Overlay>){
+        let target = Some(preview_bounds(width, height, ui.ctx().pixels_per_point()));
+        self.target = target;
+        if self.repaint.is_none() { self.repaint = Some(ui.ctx().clone()); }
         if self.source.as_ref() != path {
             let volume = self.volume;
             let audition=self.audition.clone();let fx=self.fx.clone();let skips = std::mem::take(&mut self.skips);
@@ -529,6 +611,8 @@ impl Player {
             let resume = reference.is_some() && self.source.is_some();
             let state = (self.pos, self.playing, self.audible);
             *self = Self::default();
+            self.target = target;
+            self.repaint = Some(ui.ctx().clone());
             self.reference = reference;
             (self.split, self.zoom, self.pan) = view;
             self.audition=audition;self.fx=fx;self.skips = skips;
@@ -580,8 +664,6 @@ impl Player {
                 if self.duration > 0. && d.position >= self.duration {
                     self.pos = self.duration;
                 }
-            } else {
-                ui.ctx().request_repaint_after(Duration::from_millis(20));
             }
         }
 
@@ -1005,4 +1087,33 @@ fn audio_scroll_from_bottom_keeps_preview_fixed(){
             assert_eq!(before.1,after.1);
         }
     }
+}
+
+#[test]
+fn preview_pixels_follow_viewport() {
+    assert_eq!(preview_bounds(480.,270.,1.), (480,270));
+    assert_eq!(preview_bounds(480.,270.,2.), (960,540));
+    assert_eq!(preview_bounds(1920.,1080.,1.), (960,540));
+}
+
+#[test]
+#[ignore = "requires FFmpeg and ffprobe"]
+fn preview_native_rates() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    for (rate, frames) in [("24000/1001",12),("60000/1001",30),("60",30),("120",60)] {
+        let path = dir.path().join(format!("{frames}-{}.mp4",rate.len()));
+        assert!(hidden_command(find_ffmpeg().unwrap())
+            .args(["-v","error","-f","lavfi","-i",&format!("testsrc2=size=640x360:rate={rate}"),
+                "-frames:v",&frames.to_string(),"-c:v","mpeg4"])
+            .arg(&path).status()?.success());
+        let session = Session {target: Some((320,180)), ..Default::default()};
+        let result = decode(&session, path, 0., false, false, None, None);
+        session.kill();
+        result?;
+        assert_eq!(session.decoded.load(Ordering::Relaxed), frames, "{rate}");
+        let d = session.display.lock().unwrap();
+        assert_eq!(d.frame.as_ref().unwrap().resolution(), [320,180]);
+        assert!((d.position - 0.5).abs() < 0.01);
+    }
+    Ok(())
 }

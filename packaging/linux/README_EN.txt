@@ -1,4 +1,4 @@
-NWB VIDEO 11.4.1 • Linux x86_64 beta
+NWB VIDEO 11.5.0 • Linux x86_64 beta
 
 1. Check your system
 

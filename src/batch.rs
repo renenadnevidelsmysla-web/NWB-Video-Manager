@@ -190,12 +190,15 @@ pub fn load(dir: &Path, history: &[Record]) -> anyhow::Result<Vec<QueueTask>> {
         if let Some(r)=by_id.get(&t.id) && r.output.is_some() && r.input>0 && r.bytes>0 {
             t.sizes=Some((r.input,r.bytes));
         }
+        t.active_run |= t.status == "Обработка";
         if t.is_finished() {
+            t.active_run = false;
             continue;
         }
         if let Some(r) = by_id.get(&t.id)
             && r.status != "Остановлено"
         {
+            t.active_run = false;
             t.output = r.output.clone();
             t.status = r.status.clone();
             t.result = r.message.clone();
@@ -206,6 +209,7 @@ pub fn load(dir: &Path, history: &[Record]) -> anyhow::Result<Vec<QueueTask>> {
             t.status = "Ожидает".into();
             t.progress = 0;
             t.fps = None;
+            t.result.clear();
         }
     }
     Ok(q)
@@ -415,6 +419,7 @@ mod tests {
         }
         let q = load(dir.path(), &[]).unwrap();
         let u = &q[0];
+        assert!(u.active_run);
         assert_eq!(u.progress, 0);
         assert_eq!(u.status, "Ожидает");
         assert_eq!(key(&t), key(u));
@@ -428,6 +433,7 @@ mod tests {
         };
         r.append(dir.path()).unwrap();
         let q = load(dir.path(), &Record::read(dir.path())).unwrap();
+        assert!(!q[0].active_run);
         assert_eq!(q[0].progress, 100);
         assert_eq!(q[0].output, r.output);
     }

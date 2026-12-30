@@ -2,7 +2,7 @@
   <img src="assets/icons/heart.png" width="92" height="92" alt="">
   <h1>NWB Video Manager</h1>
   <p><strong>Сжатие видео на GPU, монтаж, аудиодорожки и субтитры</strong></p>
-  <p>11.4.1 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (бета) &nbsp; · &nbsp; Rust + FFmpeg</p>
+  <p>11.5.0 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (бета) &nbsp; · &nbsp; Rust + FFmpeg</p>
   <p>
     <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases"><strong>Скачать программу</strong></a>
     &nbsp; · &nbsp; <a href="README.md#start">Быстрый старт</a>

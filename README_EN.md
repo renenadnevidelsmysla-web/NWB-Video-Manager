@@ -1,6 +1,12 @@
-# NWB Video Manager 11.4.1 — User guide
+# NWB Video Manager 11.5.0 — User guide
 
-## New in 11.4.1
+## New in 11.5.0
+
+- After an interrupted run, **Resume queue** skips completed jobs and restarts the unfinished file from the beginning with its saved settings. **Review queue** lets you inspect the list first. A partial MP4 is never used as a finished export.
+- Closing the window during processing asks whether to keep working or stop and save the queue. **Clear all** removes all queued rows after confirmation, including filtered rows. Files and history stay intact.
+- Preview now follows the source frame rate instead of 25 fps. Variable frame rate clips use their average rate. Preview dimensions follow the player area, audio timing is independent of video frames, and late preview frames may be skipped. Export settings are unaffected.
+
+## Auto quality
 
 Quality, Optimal and Economy now reduce the selected CQ by 10%, rounded to the nearest integer. For example, CQ 35 becomes 32. This can increase file size. Manual CQ and custom size, SSIM and VMAF targets are unchanged.
 
@@ -71,7 +77,7 @@ To preserve subfolders, choose an output directory outside the source tree, clea
 
 Filters are captured when a job enters the queue. Separate codec names with commas, for example `hevc, av1`. Bitrate thresholds use video kbps and include the boundary. A zero threshold or unknown bitrate lets the video pass. The duplicate check uses history, source path, size, modification time, job settings and the expected output size. The optional savings check skips files unlikely to shrink.
 
-Right-click a queue row to locate a source or output. Double-click to play the output when available, otherwise the source. Jobs run sequentially. After a crash, choose **Start processing**. Completed jobs are tracked and interrupted files restart from the beginning. Retry failed or manually stopped jobs first.
+Right-click a queue row to locate a source or output. Double-click to play the output when available, otherwise the source. Jobs run sequentially. After a crash, choose **Resume queue** or review the list and choose **Start processing**. Completed jobs are tracked and interrupted files restart from the beginning. Retry failed or manually stopped jobs first.
 
 Windows keeps `queue.json` and `history.jsonl` under %APPDATA%\VideoForge. Linux uses VideoForge in the user configuration directory. These files can contain private paths and subtitle text. Avoid concurrent instances sharing a queue.
 
@@ -124,7 +130,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.4.1/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.5.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

@@ -6,6 +6,7 @@ pub(super) struct View {
     filter: usize,
     query: String,
     pub review: usize,
+    pub clear_all: bool,
 }
 
 pub(super) fn pending(t: &QueueTask) -> bool {
@@ -234,4 +235,154 @@ fn accurate_savings(){
     assert!(savings(4096,1024).contains("75.0%"));
     assert!(savings(4096,5120).contains("25.0%"));
     assert_eq!(savings(0,0),"—");
+}
+
+impl NwbVideoApp {
+    fn clear_jobs(&mut self) {
+        if self.worker.is_some() { return; }
+        self.jobs = View::default();
+        self.queue.clear();
+        self.queue_selected.clear();
+        self.monitor.shutdown = false;
+        self.recovery = false;
+        self.dirty = true;
+        self.save_queue();
+    }
+
+    fn dismiss_recovery(&mut self) {
+        self.recovery = false;
+        for t in &mut self.queue { t.active_run = false; }
+        self.dirty = true;
+    }
+
+    pub(super) fn render_dialogs(&mut self, ctx: &egui::Context) {
+        if self.confirm_exit || self.stopping_for_exit {
+            egui::Modal::new(egui::Id::unique("render-exit")).show(ctx, |ui| {
+                ui.set_max_width(470.);
+                if self.stopping_for_exit {
+                    ui.spinner();
+                    ui.label(pick("Останавливаем обработку и сохраняем очередь…","Stopping processing and saving the queue…"));
+                    return;
+                }
+                ui.heading(pick("Идёт обработка видео", "Video processing in progress"));
+                ui.label(pick(
+                    "Не закрывайте программу, чтобы не потерять прогресс текущего файла. При выходе очередь сохранится, но этот файл придётся обработать с начала.",
+                    "Keep the app open to preserve progress on the current file. Exiting saves the queue, but the current file will have to restart."
+                ));
+                if ui.button(pick("Продолжить обработку", "Keep processing")).clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.confirm_exit = false;
+                } else if ui.button(pick("Остановить и выйти", "Stop and exit")).clicked() {
+                    self.monitor.shutdown = false;
+                    self.confirm_exit = false;
+                    self.stopping_for_exit = true;
+                    self.stop_queue();
+                }
+            });
+        } else if self.jobs.clear_all {
+            egui::Modal::new(egui::Id::unique("clear-queue")).show(ctx, |ui| {
+                ui.set_max_width(420.);
+                ui.heading(pick("Очистить всю очередь?", "Clear the entire queue?"));
+                ui.label(pick("Будут убраны все задания, включая скрытые фильтром. Файлы и история сохранятся.",
+                    "All jobs will be removed, including filtered jobs. Files and history will be kept."));
+                if ui.button(crate::settings::text("Отмена")).clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.jobs.clear_all = false;
+                } else if ui.button(pick("Очистить всё", "Clear all")).clicked() {
+                    self.clear_jobs();
+                }
+            });
+        } else if self.recovery {
+            let count = self.queue.iter().filter(|t| pending(t)).count();
+            egui::Modal::new(egui::Id::unique("recover-queue")).show(ctx, |ui| {
+                ui.set_max_width(470.);
+                ui.heading(pick("Обработка прервалась", "Processing was interrupted"));
+                ui.strong(format!("{} {count}",pick("Осталось заданий", "Remaining jobs")));
+                if let Some(t) = self.queue.iter().find(|t| pending(t)) {
+                    ui.label(t.source.display().to_string());
+                }
+                ui.label(pick(
+                    "Готовые задания пропускаются. Прерванный файл будет обработан с начала с сохранёнными настройками.",
+                    "Completed jobs are skipped. The interrupted file will restart from the beginning with its saved settings."
+                ));
+                let waiting = self.hardware.busy() && self.queue.iter().filter(|t| pending(t))
+                    .any(|t| !t.preset.copy_video && !self.hardware.ok(&t.preset.codec,false));
+                if waiting { ui.spinner(); }
+                if ui.add_enabled(!waiting && count>0, egui::Button::new(pick("Продолжить очередь","Resume queue"))).clicked() {
+                    self.dismiss_recovery();
+                    self.try_start(None);
+                } else if ui.button(pick("Проверить очередь", "Review queue")).clicked()
+                    || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    self.dismiss_recovery();
+                }
+            });
+        }
+    }
+}
+
+#[test]
+fn interrupted_run_preserves_only_unfinished_work() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut tasks: Vec<_> = (0..3).map(|i| QueueTask::new(format!("{i}.mp4").into(), Preset::default())).collect();
+    tasks[0].active_run = true;
+    tasks[1].active_run = true;
+    crate::batch::save(dir.path(), &tasks).unwrap();
+    let record = crate::batch::Record {id:tasks[0].id.clone(),status:"Готово".into(),..Default::default()};
+    let restored = crate::batch::load(dir.path(), &[record]).unwrap();
+    assert!(!restored[0].active_run && !pending(&restored[0]));
+    assert!(restored[1].active_run && pending(&restored[1]));
+    assert!(!restored[2].active_run);
+}
+
+#[test]
+fn clear_queue_keeps_imports_history_and_files() {
+    let ctx = egui::Context::default();
+    let mut app = NwbVideoApp::new(&eframe::CreationContext::_new_kittest(ctx));
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("test.mp4");
+    std::fs::write(&path, "video").unwrap();
+    app.input_paths.push(path.clone());
+    app.queue.push(QueueTask::new(path.clone(), Preset::default()));
+    app.queue_selected.insert(app.queue[0].id.clone());
+    app.monitor.history.push(Default::default());
+    app.jobs.query = "unmatched".into();
+    app.clear_jobs();
+    assert!(app.queue.is_empty() && app.queue_selected.is_empty() && app.jobs.query.is_empty());
+    assert_eq!(app.monitor.history.len(), 1);
+    assert_eq!(app.input_paths, [path.clone()]);
+    assert_eq!(std::fs::read(path).unwrap(), b"video");
+}
+
+#[test]
+fn closing_during_processing_requires_confirmation_and_preserves_pending_jobs() {
+    use eframe::App;
+    let ctx = egui::Context::default();
+    let mut app = NwbVideoApp::new(&eframe::CreationContext::_new_kittest(ctx.clone()));
+    let mut frame = eframe::Frame::_new_kittest();
+    let mut task = QueueTask::new("source.mp4".into(), Preset::default());
+    let id = task.id.clone();
+    task.status = "Обработка".into();
+    app.queue.push(task);
+    app.worker = Some(WorkerHandle { cancel: Arc::default(), finish_current:Arc::default(), join:None });
+    let mut input = egui::RawInput::default();
+    input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().events.push(egui::ViewportEvent::Close);
+    let mut output = ctx.run_ui(input, |_| app.logic(&ctx, &mut frame));
+    output.textures_delta.clear();
+    assert!(app.confirm_exit);
+    assert!(!app.worker.as_ref().unwrap().cancel.load(Ordering::Acquire));
+    assert!(output.viewport_output[&egui::ViewportId::ROOT].commands.iter()
+        .any(|c| matches!(c,egui::ViewportCommand::CancelClose)));
+    app.clear_jobs();
+    assert_eq!(app.queue.len(),1);
+    app.stopping_for_exit = true;
+    app.stop_queue();
+    app.worker_tx.send(WorkerEvent::TaskFinished(crate::batch::Record{
+        id, status:"Остановлено".into(), ..Default::default()
+    })).unwrap();
+    app.worker_tx.send(WorkerEvent::QueueFinished).unwrap();
+    let mut output = ctx.run_ui(Default::default(), |_| app.logic(&ctx, &mut frame));
+    output.textures_delta.clear();
+    assert!(app.worker.is_none() && pending(&app.queue[0]) && app.queue[0].active_run);
+    assert!(output.viewport_output[&egui::ViewportId::ROOT].commands.iter()
+        .any(|c| matches!(c,egui::ViewportCommand::Close)));
 }

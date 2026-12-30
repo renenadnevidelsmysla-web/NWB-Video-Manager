@@ -126,6 +126,9 @@ pub struct NwbVideoApp {
     sidecars:sidecars::Search,
     depth_refresh:bool, depth:crate::hardware::Depth,hardware:crate::hardware::Hardware, compare:crate::compare::Compare,
     tab: MainTab,
+    recovery: bool,
+    confirm_exit: bool,
+    stopping_for_exit: bool,
     worker: Option<WorkerHandle>,
     worker_rx: Receiver<WorkerEvent>,
     worker_tx: Sender<WorkerEvent>,
@@ -174,7 +177,7 @@ impl NwbVideoApp {
             roots:Default::default(),scans:vec![],monitor:Default::default(),dirty:false,queue: Vec::new(),
             queue_selected: HashSet::new(), jobs:Default::default(),pending_project:None,sidecars:Default::default(),
             active:0,source_query:String::new(),estimate_checked:None,audio:Default::default(),audio_player:Default::default(),auto:Default::default(),depth_refresh:true,depth:Default::default(),hardware:Default::default(),compare:Default::default(),tab: MainTab::Convert,
-            worker: None,
+            recovery:false, confirm_exit:false, stopping_for_exit:false, worker: None,
             worker_rx,
             worker_tx,
             status: crate::settings::text("Готово. Перетащите видео в окно или нажмите «Добавить видео».").into(),
@@ -201,7 +204,11 @@ impl NwbVideoApp {
             app.hardware.scan(&app.preset.codec);
             app.monitor.history=crate::batch::Record::read(&app.config_dir);
             match crate::batch::load(&app.config_dir,&app.monitor.history){
-                Ok(q)=>app.queue=q,
+                Ok(q)=>{
+                    app.recovery = q.iter().any(|t| t.active_run && jobs::pending(t));
+                    if app.recovery { app.tab = MainTab::Queue; }
+                    app.queue=q;
+                },
                 Err(e)=>app.monitor.error=crate::local_format!("Ошибка чтения очереди: {e}","{nwb_part0} {e}",[nwb_part0="Could not load queue:"]),
             }
         }
@@ -267,13 +274,17 @@ impl NwbVideoApp {
         if let Some(paths) = paths { self.add_input_paths(paths); }
     }
 
-    fn save_queue(&mut self){
+    fn save_queue(&mut self) -> bool {
         if self.dirty && !cfg!(test){
             if let Err(e)=crate::batch::save(&self.config_dir,&self.queue){
                 self.monitor.error=crate::local_format!("Ошибка сохранения очереди: {e}","{nwb_part0} {e}",[nwb_part0="Could not save queue:"]);
+                self.dirty=false;
+                self.status=self.monitor.error.clone();
+                return false;
             }
             self.dirty=false;
         }
+        true
     }
     fn add_input_paths(&mut self, paths: Vec<PathBuf>) {
         if paths.iter().any(|p|p.is_dir()){
@@ -567,7 +578,11 @@ impl NwbVideoApp {
         self.jobs.reset_search();
         self.dirty=true;
         self.stop_estimate_and_wait();
-        self.save_queue();
+        for t in &mut self.queue { t.active_run = jobs::pending(t); }
+        if !self.save_queue() {
+            for t in &mut self.queue { t.active_run = false; }
+            return;
+        }
         self.monitor.begin(pending.len());
         self.worker = Some(start_worker(pending, self.worker_tx.clone(),self.config_dir.clone()));
         self.status = crate::settings::text("Очередь запущена…").into();
@@ -614,10 +629,19 @@ impl NwbVideoApp {
                             task.result=format!("{} · {}",r.message,out.display());
                         }
                     }
+                    if self.stopping_for_exit && r.status == "Остановлено"
+                        && let Some(task) = self.queue.iter_mut().find(|t| t.id == r.id) {
+                        jobs::retry(task);
+                        task.active_run = true;
+                    }
                     self.monitor.record(r);
                 }
                 WorkerEvent::QueueFinished => {
                     self.dirty=true;
+                    for t in &mut self.queue {
+                        t.active_run = self.stopping_for_exit && jobs::pending(t);
+                    }
+                    self.confirm_exit = false;
                     let drained=self.worker.as_ref().is_some_and(|w|w.finish_current.load(Ordering::Acquire));
                     let remaining=self.queue.iter().any(jobs::pending);
                     self.monitor.end(drained||remaining||self.worker.as_ref().is_none_or(|w|w.cancel.load(Ordering::Relaxed)));
@@ -1236,6 +1260,10 @@ impl NwbVideoApp {
                 self.queue.retain(|task| !matches!(task.status.as_str(),"Готово"|"Пропущено"));
                 self.queue_selected.clear();
             }
+            if ui.add_enabled(self.worker.is_none() && !self.queue.is_empty(),
+                egui::Button::new(crate::settings::pick("Очистить всё","Clear all"))).clicked() {
+                self.jobs.clear_all = true;
+            }
             if ui.add_enabled(self.worker.is_none(),egui::Button::new(crate::settings::text("Повторить ошибки и остановленные"))).clicked(){
                 for t in &mut self.queue{jobs::retry(t);}
                 self.jobs.reset_search();
@@ -1519,7 +1547,17 @@ impl eframe::App for NwbVideoApp {
     // eframe 0.38 separates process/event polling from UI drawing.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if (self.preset.copy_video || self.input_paths.is_empty()) && self.auto.open { self.auto.close(); }
-        self.auto.poll();self.poll_worker();self.save_queue();
+        self.auto.poll();
+        self.poll_worker();
+        let saved = self.save_queue();
+        if self.worker.is_some() && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.confirm_exit = !self.stopping_for_exit;
+        }
+        if self.stopping_for_exit && self.worker.is_none() {
+            self.stopping_for_exit = false;
+            if saved { ctx.send_viewport_cmd(egui::ViewportCommand::Close); }
+        }
         for i in (0..self.scans.len()).rev(){
             match self.scans[i].try_recv(){
                 Ok((items,n))=>{self.scans.remove(i);self.import(items);if n>0{self.status+=&crate::local_format!(" · Недоступно: {n}"," {nwb_part0} {n}",[nwb_part0="· Unavailable:"]);}}
@@ -1739,6 +1777,7 @@ impl eframe::App for NwbVideoApp {
         self.draw_watermark_editor(&ctx);
         self.draw_preview_picker(&ctx);
         self.settings.av1_notice(&ctx,&self.config_dir,!self.preset.copy_video && self.preset.codec.starts_with("av1_"));
+        self.render_dialogs(&ctx);
     }
 }
 

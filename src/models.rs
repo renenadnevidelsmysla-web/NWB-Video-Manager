@@ -188,6 +188,9 @@ impl Preset {
 #[derive(Clone, Debug)]
 #[derive(serde::Serialize,serde::Deserialize)]
 pub struct QueueTask {
+    // Persisted before spawning FFmpeg. Completed records take precedence.
+    #[serde(default)]
+    pub active_run: bool,
     #[serde(default)] pub sizes:Option<(u64,u64)>,
     pub id: String,
     pub source: PathBuf,
@@ -203,7 +206,7 @@ pub struct QueueTask {
 impl QueueTask {
     pub fn new(source: PathBuf, preset: Preset) -> Self {
         Self {
-            sizes:None,
+            active_run:false, sizes:None,
             id: uuid::Uuid::new_v4().simple().to_string(),
             source,
             preset,
