@@ -1,6 +1,8 @@
-# NWB Video Manager 11.4.0 — User guide
+# NWB Video Manager 11.4.1 — User guide
 
-## New in 11.4.0
+## New in 11.4.1
+
+Quality, Optimal and Economy now reduce the selected CQ by 10%, rounded to the nearest integer. For example, CQ 35 becomes 32. This can increase file size. Manual CQ and custom size, SSIM and VMAF targets are unchanged.
 
 Auto quality starts as soon as the selected encoder and source format are ready. Other encoders are checked in the background. CQ is applied before the file size estimate finishes. The quality targets and sample windows stay the same.
 
@@ -122,7 +124,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.4.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.4.1/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

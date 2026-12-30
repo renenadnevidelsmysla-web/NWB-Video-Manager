@@ -44,6 +44,15 @@ impl Goal {
     fn threshold(self) -> f64 {
         [0.985, 0.96, 0.92, self.mb * 1048576., self.ssim, self.vmaf][self.mode]
     }
+    // Keep the search and its SSIM measurements unchanged. Apply the
+    // quality margin once, before estimating size or handing CQ to the queue.
+    fn output_cq(self, tested: u8) -> u8 {
+        if self.mode <= 2 {
+            ((u16::from(tested) * 9 + 5) / 10).clamp(1, 51) as u8
+        } else {
+            tested
+        }
+    }
     fn pass(self, score: f64, size: u64) -> bool {
         if self.mode == 3 {
             size as f64 <= self.threshold()
@@ -55,6 +64,7 @@ impl Goal {
 struct Row {
     p: Preset,
     score: f64,
+    tested_cq: u8,
     estimate: Option<media::SizeEstimate>,
     pass: bool,
 }
@@ -236,7 +246,11 @@ fn search(
             }
         }
         let pass = best.is_some();
-        let (p, score, size) = best.or(last).context(crate::settings::text("Нет проб"))?;
+        let (mut p, score, size) = best.or(last).context(crate::settings::text("Нет проб"))?;
+        let tested_cq = p.cq;
+        if pass {
+            p.cq = goal.output_cq(tested_cq);
+        }
         // Quick mode has a single candidate. Conversion estimates its size
         // independently after applying CQ. Queue jobs need only the CQ.
         let estimate = match size {
@@ -248,6 +262,7 @@ fn search(
             p,
             estimate,
             score,
+            tested_cq,
             pass,
         });
     }
@@ -354,7 +369,11 @@ impl Auto {
  for(i,r)in self.rows.iter().enumerate(){ui.horizontal_wrapped(|ui|{
  let Some(e)=&r.estimate else{return};
  ui.label(format!("{} × {}   CQ {}   ≈ {}   {:+.1}%",e.width,e.height,r.p.cq,media::size_text(e.bytes),100.*(e.bytes as f64/e.original_bytes.max(1) as f64-1.)));
- if self.goal.mode!=3{ui.label(format!("{} {:.4}",if self.goal.mode==5{"VMAF"}else{"SSIM"},r.score));}
+ if r.tested_cq != r.p.cq {
+     ui.label(format!("SSIM {:.4} (CQ {})", r.score, r.tested_cq));
+ } else if self.goal.mode!=3 {
+     ui.label(format!("{} {:.4}",if self.goal.mode==5{"VMAF"}else{"SSIM"},r.score));
+ }
  if !r.pass{ui.label(crate::settings::text("Цель не достигнута"));}else if ui.button(if Some(i)==recommended{crate::settings::text("Применить рекомендованный")}else{crate::settings::text("Применить")}).clicked(){apply=Some(r.p.clone());}
  });}
  });
@@ -369,6 +388,19 @@ impl Auto {
             self.stop.store(true, Ordering::Relaxed);
         }
         apply
+    }
+}
+#[test]
+fn quality_margin_only_for_builtin_profiles() {
+    for mode in 0..=5 {
+        let goal = Goal { mode, ..Default::default() };
+        assert_eq!(goal.output_cq(35), if mode <= 2 { 32 } else { 35 });
+        assert_eq!(goal.output_cq(51), if mode <= 2 { 46 } else { 51 });
+        for cq in 1..=51 {
+            let out = goal.output_cq(cq);
+            assert!((1..=cq).contains(&out));
+            if mode > 2 { assert_eq!(out, cq); }
+        }
     }
 }
 #[test]
@@ -449,6 +481,8 @@ fn quick_matches_full_search_on_two_windows() -> Result<()> {
     p.auto_cq = false;
     let full = search(path,p,Goal::default(),&tx,&stop)?;
     assert!(quick[0].pass && full[0].pass);
+    assert_eq!(quick[0].p.cq, Goal::default().output_cq(quick[0].tested_cq));
+    assert!(quick[0].p.cq < quick[0].tested_cq);
     assert_eq!(quick[0].p.cq, full[0].p.cq);
     assert_eq!(quick[0].score, full[0].score);
     assert!(quick[0].estimate.is_none() && full[0].estimate.is_some());
