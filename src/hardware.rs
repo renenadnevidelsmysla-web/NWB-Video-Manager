@@ -368,8 +368,7 @@ mod tests {
 #[derive(Default)]
 pub struct Depth {
     paths: Vec<std::path::PathBuf>,
-    rx: Option<mpsc::Receiver<(bool,u32,f64,Vec<Option<MediaInfo>>)>>,
-    pub sources:Vec<Option<MediaInfo>>,
+    rx: Option<mpsc::Receiver<(bool,u32,f64)>>,
     pub preserve:bool,
     pub limit:(u32,f64),
     stop: Arc<AtomicBool>,
@@ -396,7 +395,7 @@ impl Depth {
                 let Some(probe) = find_ffprobe(find_ffmpeg().as_deref()) else {
                     return;
                 };
-                let mut limits=(false,16384u32,240f64,Vec::with_capacity(list.len()));
+                let mut limits=(false,16384u32,240f64);
                 for path in list {
                     if stop.load(Ordering::Relaxed) {
                         return;
@@ -407,9 +406,7 @@ impl Depth {
                         limits.0 |= info.pix_fmt.contains("10");
                         limits.1=limits.1.min((w.min(h)/2.).round() as u32*2);
                         limits.2=limits.2.min(info.fps);
-                        limits.3.push(Some(MediaInfo{width:info.width,height:info.height,rotation:info.rotation,
-                            sample_aspect_ratio:info.sample_aspect_ratio,fps:info.fps,..Default::default()}));
-                    } else { limits.3.push(None);limits.1=0;limits.2=0.; }
+                    } else { limits.1=0;limits.2=0.; }
                 }
                 let _ = tx.send(limits);
             });
@@ -419,8 +416,7 @@ impl Depth {
     pub fn poll(&mut self){
         if let Some(rx) = &self.rx {
             match rx.try_recv() {
-                Ok((ten,w,f,sources)) => {
-                    self.sources=sources;
+                Ok((ten,w,f)) => {
                     self.limit=(w,f);
                     self.ten = ten;
                     self.rx = None

@@ -993,8 +993,7 @@ impl NwbVideoApp {
                             .on_hover_text(if supported {crate::hardware::extras(c).join(" ")}else{crate::settings::pick("Недоступно для этого кодировщика","Unavailable for this encoder").to_string()});
                     });
                     }); ui.end_row();
-                    let ai=self.settings.pack.installed;
-                    let (side,rate)=if ai {(16384,240.)}else{self.depth.limit};
+                    let (side,rate)=self.depth.limit;
                     ui.colored_label(crate::palette::ink(), crate::settings::text("Параметры источника")); if ui.checkbox(&mut self.preset.copy_source_params, crate::settings::pick("Сохранить метаданные (цвет / 10-bit / главы)","Preserve metadata (color / 10-bit / chapters)")).changed(){self.depth.preserve=self.preset.copy_source_params;} ui.end_row();
                     ui.colored_label(crate::palette::ink(), crate::settings::text("Разрешение"));
                     egui::ComboBox::from_id_salt("resolution").selected_text(resolution_label(&self.preset.resolution_mode)).show_ui(ui, |ui| {
@@ -1032,48 +1031,7 @@ impl NwbVideoApp {
                     if self.preset.fps_mode!="source" && self.preset.fps_mode!="custom" {
                         self.preset.fps=self.preset.fps_mode.parse().unwrap_or(30.);
                     }
-                    if ai && !self.depth_refresh && (self.preset.resolution_mode!="source" || self.preset.fps_mode!="source"){
-                        let mut counts=[0usize;2];
-                        let mut parallel_available=false;
-                        let mut p=self.preset.clone();
-                        for (path,info) in self.input_paths.iter().zip(&self.depth.sources){
-                            let Some(info)=info else{continue};
-                            p.fx=self.edits.get(path).map(|e|e.studio.fx.clone()).unwrap_or_default();
-                            let (scale,rate)=crate::enhance::plan(&p,info);
-                            parallel_available|=crate::enhance::supports_parallel(info,scale);
-                            counts[0]+=usize::from(scale>1);
-                            counts[1]+=usize::from(rate>1);
-                        }
-                        let total=self.input_paths.len();
-                        let warning=|count:usize, label:&str| if total>1{format!("{label} · {count}/{total}")}else{label.to_owned()};
-                        if counts[0]>0{
-                            ui.colored_label(crate::enhance::red(),warning(counts[0],crate::settings::pick("Апскейл","Upscaling")));
-                            ui.horizontal_wrapped(|ui|{
-                                ui.selectable_value(&mut self.preset.anime,false,crate::settings::pick("Стандартное","Standard"));
-                                ui.selectable_value(&mut self.preset.anime,true,crate::settings::pick("Для аниме","For anime"));
-                            });ui.end_row();
-                        }
-                        if parallel_available{
-                            let help=crate::settings::pick(
-                                "Два потока увеличивают разные кадры одновременно и требуют больше видеопамяти. Авто выбирает два для NVENC при наличии 6 ГиБ свободной видеопамяти и размере кадра модели до 4K.",
-                                "Two streams upscale different frames concurrently and use more VRAM. Auto tries two with NVENC, 6 GiB free VRAM and model output up to 4K.");
-                            ui.label(crate::enhance::streams_label()).on_hover_text(help);
-                            ui.horizontal_wrapped(|ui|{
-                                for (n,title) in [(0,crate::settings::pick("Авто","Auto")),(1,"1"),(2,"2")] {
-                                    ui.selectable_value(&mut self.preset.upscale_streams,n,title).on_hover_text(help);
-                                }
-                            });ui.end_row();
-                        }
-                        if counts[1]>0{
-                            ui.label("FPS");
-                            ui.colored_label(crate::enhance::red(),warning(counts[1],crate::settings::pick("Интерполяция кадров · RIFE","Frame interpolation · RIFE")));
-                            ui.end_row();
-                        }
-                    }
                 });
-                if !self.settings.pack.installed{
-                    ui.weak(crate::settings::pick("Для увеличения разрешения и FPS скачайте модели в настройках.","Download models in Settings to upscale or increase FPS."));
-                }
                 }
                 });
                 ui.vertical(|ui| {
@@ -1377,7 +1335,7 @@ impl NwbVideoApp {
                         painter.rect_filled(bar,5.,if crate::palette::ink()!=Color32::WHITE {crate::palette::current().selected} else if task.progress==100 {crate::palette::current().primary} else {crate::palette::current().selected});
                     }
                     painter.text(cell.left_center()+egui::vec2(if i==0{31.}else{6.},0.), egui::Align2::LEFT_CENTER,value,
-                        egui::TextStyle::Body.resolve(ui.style()),if i==6 && task.result.starts_with("Video2X · "){crate::enhance::red()}else{ui.visuals().text_color()});
+                        egui::TextStyle::Body.resolve(ui.style()),ui.visuals().text_color());
                     x += w + ui.spacing().item_spacing.x;
                 }
             }
@@ -1564,7 +1522,7 @@ impl eframe::App for NwbVideoApp {
     // eframe 0.38 separates process/event polling from UI drawing.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if (self.preset.copy_video || self.input_paths.is_empty()) && self.auto.open { self.auto.close(); }
-        self.settings.pack.poll();self.auto.poll();self.poll_worker();self.save_queue();
+        self.auto.poll();self.poll_worker();self.save_queue();
         for i in (0..self.scans.len()).rev(){
             match self.scans[i].try_recv(){
                 Ok((items,n))=>{self.scans.remove(i);self.import(items);if n>0{self.status+=&crate::local_format!(" · Недоступно: {n}"," {nwb_part0} {n}",[nwb_part0="· Unavailable:"]);}}
@@ -1576,8 +1534,8 @@ impl eframe::App for NwbVideoApp {
             self.depth.update(&self.input_paths);
         }else{self.depth.poll();}
         self.depth.preserve=self.preset.copy_source_params;
-        if !self.input_paths.is_empty() && !self.depth.busy() && !self.settings.pack.installed && crate::enhance::limit(&mut self.preset,self.depth.limit) {
-            self.status=crate::settings::pick("Выбрано «Как в источнике». Для увеличения разрешения или FPS скачайте модели в настройках.","Reset to source. Download models in Settings to upscale or increase FPS.").into();
+        if !self.input_paths.is_empty() && !self.depth.busy() && media::limit_to_sources(&mut self.preset,self.depth.limit) {
+            self.status=crate::settings::text("Как в источнике").into();
         }
         self.compare.poll(self.input_paths.get(self.active));
         if self.hardware.poll() && !self.depth.allows(&self.hardware,&self.preset.codec){

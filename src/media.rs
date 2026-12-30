@@ -344,7 +344,6 @@ pub(crate) fn probe_media_interruptible(path: &Path, ffprobe: &Path, cancel: Opt
     })
 }
 
-/// A fixed or custom resolution always refers to the shorter *displayed* side.
 // Treat the nominal 30 preset as source rate for both decimal and NTSC inputs.
 pub fn effective_fps(source:f64,target:f64)->f64{
     let nominal=|v:f64| (v-30.).abs()<1e-8 || (v-29.97).abs()<=0.0001;
@@ -359,6 +358,50 @@ pub(crate) fn rate_arg(f:f64)->String{
     else {((f*1_000_000.).round()/1_000_000.).to_string()}
 }
 
+pub fn limit_to_sources(p: &mut Preset, (side, rate): (u32, f64)) -> bool {
+    if p.copy_video {
+        return false;
+    }
+    let mut changed = false;
+    let size = match p.resolution_mode.as_str() {
+        "source" => 0,
+        "custom" => p.width.min(p.height),
+        s => s
+            .split('x')
+            .next_back()
+            .unwrap_or("")
+            .trim_end_matches('p')
+            .parse()
+            .unwrap_or(0),
+    };
+    if size > side {
+        p.resolution_mode = "source".into();
+        changed = true;
+    }
+    if p.fps_mode != "source" && effective_fps(rate,p.fps_mode.parse::<f64>().unwrap_or(p.fps)) > rate + 0.0001 {
+        p.fps_mode = "source".into();
+        changed = true;
+    }
+    changed
+}
+#[test]
+fn mixed_inputs_limits() {
+    let mut p = Preset {
+        resolution_mode: "1080p".into(),
+        fps_mode: "60".into(),
+        ..Default::default()
+    };
+    assert!(limit_to_sources(&mut p, (720, 59.94)));
+    assert_eq!((&*p.resolution_mode, &*p.fps_mode), ("source", "source"));
+    p.resolution_mode = "custom".into();
+    p.width = 720;
+    p.height = 1280;
+    p.fps_mode = "custom".into();
+    p.fps = 23.976;
+    assert!(!limit_to_sources(&mut p, (720, 24.)));
+    assert!(limit_to_sources(&mut p, (720, 23.975)));
+}
+/// Bound old presets and restored jobs independently of UI input limits.
 pub fn selected_output_params(preset: &Preset, info: &MediaInfo) -> (u32, u32, f64) {
     let short_side = match preset.resolution_mode.as_str() {
         "2160p" | "3840x2160" => Some(2160),
@@ -371,7 +414,7 @@ pub fn selected_output_params(preset: &Preset, info: &MediaInfo) -> (u32, u32, f
         _ => None,
     };
     let (source_w, source_h) = preset.fx.geometry(info);
-    let (width, height) = if let Some(short) = short_side {
+    let (width, height) = if let Some(short) = short_side.filter(|&v| (v as f64) < source_w.min(source_h)) {
         let short = even_dimension(short as f64);
         if source_w <= source_h {
             (short, even_dimension(short as f64 * source_h / source_w))
@@ -382,7 +425,7 @@ pub fn selected_output_params(preset: &Preset, info: &MediaInfo) -> (u32, u32, f
         (even_dimension(source_w), even_dimension(source_h))
     };
     let fps = if preset.fps_mode == "source" { info.fps } else { effective_fps(info.fps,preset.fps) };
-    (width, height, fps.clamp(1.0, 240.0))
+    (width, height, fps.clamp(1.0, 240.0).min(info.fps))
 }
 
 // NVENC's 4:2:0 formats require even dimensions. Choose the closest even
@@ -512,7 +555,6 @@ struct ClipInput {
 
 #[derive(Clone)]
 struct Timeline {
-    prepared: Option<crate::enhance::Prepared>,
     joins:Vec<(PathBuf,MediaInfo)>,
     kept: Vec<crate::edit::Span>,
     main_length:f64,
@@ -547,7 +589,7 @@ impl Timeline {
         let full_duration = preview_duration + main_length + joins.iter().map(|x|x.1.duration).sum::<f64>()
             + intro.as_ref().map_or(0.0, |(_, i)| i.duration)
             + outro.as_ref().map_or(0.0, |(_, i)| i.duration);
-        Ok(Self { prepared:None,joins,kept,main_length,main, intro, outro, preview_duration, full_duration })
+        Ok(Self { joins,kept,main_length,main, intro, outro, preview_duration, full_duration })
     }
     fn edited(&self,p:&Preset)->bool {
         self.has_extras() || !p.cuts.is_empty() || p.fx!=Default::default()
@@ -629,7 +671,7 @@ fn build_timeline_command(
     let volume_db = preset.audio_volume_db.clamp(-20.0, 20.0);
 
     let mut args = vec!["-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into(), "-stats_period".into(), "0.5".into(), "-progress".into(), "pipe:1".into()];
-    if preset.delete_source_after || timeline.prepared.is_some() {args.push("-xerror".into());}
+    if preset.delete_source_after {args.push("-xerror".into());}
     let upload=if !preset.copy_video && preset.codec.ends_with("_vaapi"){
         args.extend(["-vaapi_device".into(),crate::hardware::va_device()]);
         ",hwupload"
@@ -678,13 +720,6 @@ fn build_timeline_command(
             input_index+=1;
         }
     }
-    // Use the processed video only for picture data. Keep all original inputs
-    // and stream indices for audio, subtitles, chapters and metadata.
-    let processed=input_index;
-    if let Some(ai)=&timeline.prepared{
-        ai.input_args(&mut args);
-        input_index+=1;
-    }
     let splice_index=input_index;
     if splice {
         args.extend(["-f".into(),"concat".into(),"-safe".into(),"1".into(),"-i".into(),temp_dir.join("join.ffconcat").to_string_lossy().into_owned()]);
@@ -725,24 +760,10 @@ fn build_timeline_command(
         } else {
             fit_dimensions(&clip.info, width, height)
         };
-        let mut picture=format!("{}:V:0]",clip.index);
+        let picture=format!("{}:V:0]",clip.index);
         let mut rotation_filter = clip.info.legacy_rotation_filter();
         if clip.name=="main"{
-            if let Some(ai)=&timeline.prepared{
-                picture=format!("{processed}:V:0]");
-                if !preset.cuts.is_empty(){
-                    picture.push_str(&format!("trim=start={:.9}:duration={:.9},",clip.origin,clip.info.duration*preset.fx.speed));
-                }
-                let mut geometry=main_info.clone();
-                geometry.width*=ai.factor;
-                geometry.height*=ai.factor;
-                geometry.legacy_rotation=true;
-                let mut fx=preset.fx.clone();
-                fx.crop=fx.crop.map(|n|n.saturating_mul(ai.factor));
-                rotation_filter=geometry.legacy_rotation_filter()+&fx.filters(&geometry);
-                let reaches_end = clip.origin + clip.info.duration * preset.fx.speed >= main_info.video_duration - 0.001;
-                rotation_filter.push_str(&ai.final_timing(clip.origin, reaches_end));
-            }else{rotation_filter.push_str(&preset.fx.filters(main_info));}
+            rotation_filter.push_str(&preset.fx.filters(main_info));
         }
         let mut subs=String::new();
         if clip.name=="main" && !preset.subtitles.soft {
@@ -1018,12 +1039,8 @@ pub fn run_encode(
     chapters_omitted: impl FnOnce(),
     mut progress: impl FnMut(u8, f64),
 ) -> Result<()> {
-    let mut timeline = Timeline::new(source, preset, ffprobe, Some(cancel))?;
-    timeline.prepared=crate::enhance::prepare(source,preset,&timeline.main)?;
-    let temp_dir = if timeline.prepared.is_some() {
-        let parent=output.parent().filter(|p|!p.as_os_str().is_empty()).unwrap_or(Path::new("."));
-        TempDir::new_in(parent)
-    }else{TempDir::new()}.context(crate::settings::text("Не удалось создать временную папку"))?;
+    let timeline = Timeline::new(source, preset, ffprobe, Some(cancel))?;
+    let temp_dir = TempDir::new().context(crate::settings::text("Не удалось создать временную папку"))?;
     let (args, total_duration) = build_timeline_command(ffmpeg, source, preset, output, temp_dir.path(), &timeline, None, Some(cancel))?;
     if preset.copy_source_params && !timeline.main.chapters.is_empty() && timeline.edited(preset){chapters_omitted();}
     let expected=if preset.copy_video && !preset.cuts.is_empty(){
@@ -1034,13 +1051,9 @@ pub fn run_encode(
     if preset.delete_source_after && !total_duration.is_normal(){bail!("Unknown output duration");}
     let expect_subs=args.iter().filter(|a|a.starts_with("-disposition:s:")).count();
     run_encode_graph(ffmpeg, ffprobe, &timeline, preset, args, total_duration, output, cancel, &mut progress, true)?;
-    if preset.delete_source_after || timeline.prepared.is_some() {
+    if preset.delete_source_after {
         let info=probe_media_interruptible(output,ffprobe,Some(cancel))?;
         let tolerance=(2./info.fps.max(1.)).min(0.25).min(total_duration*0.05);
-        if timeline.prepared.is_some(){
-            let (w,h,rate)=selected_output_params(preset,&timeline.main);
-            anyhow::ensure!((info.width,info.height)==(w,h) && (info.fps-rate).abs()<0.1 && (info.video_duration-total_duration).abs()<=tolerance+0.002,"Video2X: unexpected output dimensions, duration or FPS");
-        }
         if info.video_duration+tolerance<total_duration{
             bail!("{}",crate::settings::pick("Результат короче ожидаемого. Исходник сохранён.","Output is shorter than expected. Original kept."));
         }
@@ -1060,17 +1073,6 @@ fn run_encode_graph(
     args: Vec<String>, total_duration: f64, output: &Path, cancel: &AtomicBool,
     mut progress: impl FnMut(u8, f64), allow_zero_copy: bool,
 ) -> Result<()> {
-    if let Some(ai)=&timeline.prepared{
-        let (mut group,input)=ai.stream(ffmpeg,cancel)?;
-        let result=run_with_input(ffmpeg,&args,total_duration,output,cancel,&mut progress,input)
-            .and_then(|_|group.finish(cancel));
-        if let Err(e)=result{
-            let log=group.diagnostics();
-            if !log.is_empty() && !cancel.load(Ordering::Relaxed){bail!("Video2X: {log}\n{e:#}");}
-            return Err(e);
-        }
-        return Ok(());
-    }
     if preset.copy_video || !preset.codec.ends_with("_nvenc"){return run_encode_attempt(ffmpeg,&args,total_duration,output,cancel,&mut progress);}
     let mut accelerated = args.clone();
     // Input options must precede each video input. Still images stay on CPU.
@@ -1241,17 +1243,12 @@ fn measure_segment(
 
 fn run_encode_attempt(ffmpeg: &Path, args: &[String], total_duration: f64, output: &Path,
     cancel: &AtomicBool, mut progress: impl FnMut(u8, f64)) -> Result<()> {
-    run_with_input(ffmpeg,args,total_duration,output,cancel,&mut progress,Stdio::null())
-}
-
-fn run_with_input(ffmpeg: &Path, args: &[String], total_duration: f64, output: &Path,
-    cancel: &AtomicBool, mut progress: impl FnMut(u8, f64), input: Stdio) -> Result<()> {
     if cancel.load(Ordering::Relaxed) { bail!(crate::settings::text("Обработка остановлена пользователем")); }
     let mut child = hidden_command(ffmpeg)
         .args(args)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .stdin(input)
+        .stdin(Stdio::null())
         .spawn()
         .with_context(|| crate::local_format!("Не удалось запустить FFmpeg: {}","{nwb_part0} {}",[nwb_part0="Failed to launch FFmpeg:"], ffmpeg.display()))?;
     crate::performance::child(&child);
@@ -1509,8 +1506,8 @@ mod geometry_tests {
 
     #[test]
     fn short_side_preserves_orientation_and_aspect() {
-        let landscape = info(1920, 1080, "1:1", 0.0);
-        let portrait = info(1080, 1920, "1:1", 0.0);
+        let landscape = info(3840, 2160, "1:1", 0.0);
+        let portrait = info(2160, 3840, "1:1", 0.0);
         for (mode, short, long) in [
             ("720p", 720, 1280),
             ("1080p", 1080, 1920),
@@ -1536,8 +1533,8 @@ mod geometry_tests {
         assert_eq!(dimensions("720p", &info(1920, 1080, "1:1", 180.0)), (1280, 720));
         let anamorphic = info(720, 576, "64:45", 0.0);
         assert_eq!(dimensions("source", &anamorphic), (1024, 576));
-        assert_eq!(dimensions("720p", &anamorphic), (1280, 720));
-        assert_eq!(dimensions("720p", &info(720, 576, "64:45", -90.0)), (720, 1280));
+        assert_eq!(dimensions("720p", &anamorphic), (1024, 576));
+        assert_eq!(dimensions("720p", &info(720, 576, "64:45", -90.0)), (576, 1024));
         assert_eq!(dimensions("720p", &info(1920, 1080, "0:1", 0.0)), (1280, 720));
     }
 
@@ -1907,4 +1904,41 @@ pub fn compare_clip(source:&Path,p:&Preset,start:f64,length:f64,path:&Path,cance
  let projected=fs::metadata(path)?.len() as f64*duration/actual.video_duration;
  let saving=100.*(1.-projected/fs::metadata(source)?.len().max(1) as f64);
  Ok((crate::player::Reference{source:source.into(),start,rotation:info.legacy_rotation_filter(),manual:info.legacy_rotation,fps:selected_output_params(p,info).2},projected as u64,saving))
+}
+
+#[test]
+#[ignore="FFmpeg with libx264"]
+fn preserve_nominal_thirty()->Result<()>{
+    let tmp=tempfile::tempdir()?;
+    let ff=find_ffmpeg().unwrap();
+    let probe=find_ffprobe(Some(&ff)).unwrap();
+    for (n,rate) in ["30000/1001","2997/100","30/1","24/1"].iter().enumerate(){
+        let src=tmp.path().join(format!("{n}.mp4"));
+        let out=tmp.path().join(format!("out{n}.mp4"));
+        anyhow::ensure!(hidden_command(&ff).args(["-v","error","-f","lavfi","-i",&format!("testsrc2=size=128x72:rate={rate}"),"-frames:v","45","-c:v","libx264"]).arg(&src).status()?.success());
+        let p=Preset{codec:"libx264".into(),resolution_mode:"2160p".into(),fps_mode:"30".into(),fps:30.,..Default::default()};
+        run_encode(&ff,&probe,&src,&p,&out,&AtomicBool::new(false),||{},|_,_|{})?;
+        let result=hidden_command(&probe).args(["-v","error","-select_streams","v:0","-show_entries","stream=avg_frame_rate,nb_frames,width,height","-of","json"]).arg(&out).output()?;
+        let data:serde_json::Value=serde_json::from_slice(&result.stdout)?;
+        assert_eq!(data["streams"][0]["avg_frame_rate"],*rate);
+        assert_eq!(data["streams"][0]["width"],128);
+        assert_eq!(data["streams"][0]["height"],72);
+        assert_eq!(data["streams"][0]["nb_frames"],"45");
+    }
+    Ok(())
+}
+
+#[test]
+fn legacy_high_targets_follow_each_source() {
+    let mut preset: Preset = serde_json::from_str(r#"{"resolution_mode":"2160p","fps_mode":"60","fps":60,"upscale_streams":2,"anime":true}"#).unwrap();
+    preset.normalize();
+    let info = MediaInfo { width:1920, height:1080, fps:24., ..Default::default() };
+    assert_eq!(selected_output_params(&preset,&info), (1920,1080,24.));
+    preset.resolution_mode="720p".into();
+    assert_eq!(selected_output_params(&preset,&info), (1280,720,24.));
+    preset.resolution_mode="custom".into();
+    preset.width=3840;
+    preset.height=2160;
+    preset.fps=20.;
+    assert_eq!(selected_output_params(&preset,&info), (1920,1080,20.));
 }

@@ -76,7 +76,7 @@ pub struct Auto {
     stop: Arc<AtomicBool>,
 }
 pub fn signature(path:&Path,p:&Preset)->String{
-    format!("{path:?}|{:?}",(&p.codec,&p.nvenc_preset,p.improve,p.quality_mode,p.copy_source_params,&p.resolution_mode,p.width,p.height,&p.fps_mode,p.fps,p.anime))
+    format!("{path:?}|{:?}",(&p.codec,&p.nvenc_preset,p.improve,p.quality_mode,p.copy_source_params,&p.resolution_mode,p.width,p.height,&p.fps_mode,p.fps))
 }
 pub fn optimal(path:&Path,p:&Preset,stop:&AtomicBool)->Result<u8>{
     let (tx,_)=mpsc::channel();

@@ -2,8 +2,8 @@ Unicode true
 RequestExecutionLevel user
 !include "MUI2.nsh"
 !include "x64.nsh"
-Name "NWB VIDEO 11.2.0"
-OutFile "NWB_VIDEO_11_2_0_Setup_x64.exe"
+Name "NWB VIDEO 11.3.0"
+OutFile "NWB_VIDEO_11_3_0_Setup_x64.exe"
 InstallDir "$LOCALAPPDATA\Programs\NWB VIDEO"
 InstallDirRegKey HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\NWBVideo" "InstallLocation"
 SetCompressor /SOLID lzma
@@ -11,10 +11,10 @@ SetCompressorDictSize 32
 !define MUI_ICON "..\assets\icons\heart.ico"
 !define MUI_UNICON "..\assets\icons\heart.ico"
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\NWBVideo"
-VIProductVersion "11.2.0.0"
+VIProductVersion "11.3.0.0"
 VIAddVersionKey "ProductName" "NWB VIDEO"
 VIAddVersionKey "FileDescription" "NWB VIDEO Setup"
-VIAddVersionKey "FileVersion" "11.2.0"
+VIAddVersionKey "FileVersion" "11.3.0"
 VIAddVersionKey "LegalCopyright" "NWB VIDEO"
 !define MUI_ABORTWARNING
 !insertmacro MUI_PAGE_WELCOME
@@ -43,7 +43,7 @@ Section "NWB VIDEO + FFmpeg"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\NWB VIDEO.lnk" "$INSTDIR\nwb-video.exe"
   WriteRegStr HKCU "${REGKEY}" "DisplayName" "NWB VIDEO"
-  WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "11.2.0"
+  WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "11.3.0"
   WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\nwb-video.exe"
   WriteRegStr HKCU "${REGKEY}" "InstallLocation" "$INSTDIR"
   WriteRegStr HKCU "${REGKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'

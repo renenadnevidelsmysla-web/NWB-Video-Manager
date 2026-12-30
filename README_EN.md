@@ -1,24 +1,12 @@
-# NWB Video Manager 11.2.0 — User guide
+# NWB Video Manager 11.3.0 — User guide
 
-## New in 11.2.0
+## New in 11.3.0
 
-**Conversion → Upscaling streams** appears when the resolution increases. Choose **1** to use the previous single-stream path. **2** lets two copies of the spatial model process different frames on the same GPU. RIFE runs once on consecutive frames. Video and audio tracks are assembled in order. Only one video in the queue runs at a time.
-
-**Auto** defaults to one stream. It tries two with NVENC when a single NVIDIA GPU reports at least 8,000 MiB total and 6,144 MiB free via nvidia-smi. The model's untrimmed output must fit within 4K (up to 4096 × 2160 pixels in area, including portrait). A 1440p source scaled 2× exceeds this limit even if the final file is 2160p. Manual **2** can also be used with other Vulkan GPUs. It uses more memory. Short clips and unsupported dimensions use one stream.
-
-The queue reports the stream count. **2 → 1** indicates a retry after an early failure. Compare **1** and **2** on the same clip to check performance. The queue refreshes encoding speed between percentage changes. The model package is unchanged.
-
-## Frame selection
-
-- For 1080p24 to 4K60, NWB selects the 60 frames per second to keep before upscaling. This saves about one in six upscale operations. Cuts and playback speed changes retain the original timing path.
-- RIFE and the upscaler now pass uncompressed frames through memory pipes. On multi-GPU systems NWB prefers a discrete Vulkan device and tries to match the vendor of the hardware encoder. Existing Video2X models still work.
+Choose **Source** to keep each video’s own resolution and frame rate. Fixed settings are limited by the smallest short edge and lowest FPS in the batch. Older presets and saved queue items still open. Requests above the source limits use the source values.
 
 ## Conversion settings
 
 - Choose **Quality**, **Optimal** (default) or **Economy** above the codec. Moving the slider switches to manual CQ. For advanced options, open **Auto quality** in Comparison.
-- Resolution and FPS are limited by the smallest short edge and lowest frame rate among the imported videos. **Source** preserves each file’s own values. To increase either setting, open **Settings → Upscaling and higher FPS** and download the optional [Video2X 6.4.0 package](https://github.com/k4yt3x/video2x/releases/tag/6.4.0). NWB checks the SHA-256 digest before extraction. No video is uploaded.
-- Choose **Standard** (Real-CUGAN) or **For anime** (Real-ESRGAN animevideov3) in Conversion. RIFE generates frames automatically when you request higher FPS. The models process the main video at export. Comparison samples, CQ tests and size estimates use ordinary scaling and frame conversion, so estimates can differ from the final output.
-- AI export uses Vulkan and 8-bit SDR. Use constant frame rate footage. Frames pass through memory pipes. No full-length intermediate videos are written. Reserve space for the output file in the destination folder.
 - **Improve compression** enables Weighted Prediction automatically for NVENC H.264 and HEVC with B-frames disabled. AV1 NVENC retains adaptive B-frames.
 - Resize the preview frame picker, hardware report and settings vertically. The thumbnail grid adjusts to the available space.
 
@@ -130,7 +118,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.2.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.3.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

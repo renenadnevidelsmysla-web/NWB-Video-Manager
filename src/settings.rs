@@ -21,7 +21,6 @@ pub struct Settings {
     av1_started: Option<std::time::Instant>,
     pub reduce_motion: bool,
     pub experimental:bool,
-    #[serde(skip)] pub pack:crate::enhance::Pack,
     #[serde(skip)] pub download:crate::extended::Download,
     theme:crate::palette::Theme,
 
@@ -115,7 +114,6 @@ impl Settings {
                     self.help = true;
                 }
                 self.download.ui(ui);
-                self.pack.ui(ui);
                 if self.error {
                     ui.label(pick(
                         "Не удалось сохранить настройки",

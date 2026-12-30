@@ -1,4 +1,4 @@
-NWB VIDEO 11.2.0 • Linux x86_64 beta
+NWB VIDEO 11.3.0 • Linux x86_64 beta
 
 1. Check your system
 
@@ -76,6 +76,3 @@ System packages may omit HEVC, AV1, subtitles, ass or drawtext. For “Required:
 13.1 Found: 13.0”, retry without the override. If the issue persists, include
 the relevant lines of gpu-report.txt, GPU model, driver and distribution in
 your bug report.
-
-Video2X 6.4.0
-Install curl and sha256sum to download the models. Vulkan and permission to run programs from your user configuration directory are required.
