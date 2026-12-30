@@ -193,18 +193,18 @@ impl NwbVideoApp {
             estimate_pending: None,
             estimate_result: None,
         };
+        app.load_presets();
+        app.preset = app.presets.get(app.current_preset).cloned().unwrap_or_default();
+        app.preset.normalize();
         if !cfg!(test){
             app.hardware.experiments=app.settings.experimental;
-            app.hardware.scan();
+            app.hardware.scan(&app.preset.codec);
             app.monitor.history=crate::batch::Record::read(&app.config_dir);
             match crate::batch::load(&app.config_dir,&app.monitor.history){
                 Ok(q)=>app.queue=q,
                 Err(e)=>app.monitor.error=crate::local_format!("Ошибка чтения очереди: {e}","{nwb_part0} {e}",[nwb_part0="Could not load queue:"]),
             }
         }
-        app.load_presets();
-        app.preset = app.presets.get(app.current_preset).cloned().unwrap_or_default();
-        app.preset.normalize();
         app
     }
 
@@ -793,7 +793,7 @@ impl NwbVideoApp {
             if ui.add_enabled(self.preview_picker.is_none() && self.scans.is_empty() && (self.ready() || (self.preset.copy_video && self.worker.is_none())), action_button(&self.toolbar_icons.add_queue, crate::settings::text("Добавить в очередь"))).clicked() {
                 self.begin_queue_batch();
             }
-            if ui.add_enabled(self.worker.is_none() && !self.auto.busy() && !self.compare.busy() && self.scans.is_empty() && self.preview_picker.is_none() && (self.preset.copy_video || !self.queue.is_empty() || (!self.hardware.busy() && !self.depth.busy())), action_button(&self.toolbar_icons.start_queue, crate::settings::text("Начать обработку")).fill(crate::palette::current().primary)).clicked() {
+            if ui.add_enabled(self.worker.is_none() && !self.auto.busy() && !self.compare.busy() && self.scans.is_empty() && self.preview_picker.is_none() && (self.preset.copy_video || !self.queue.is_empty() || (!self.depth.busy() && (!self.hardware.busy() || self.depth.allows(&self.hardware,&self.preset.codec)))), action_button(&self.toolbar_icons.start_queue, crate::settings::text("Начать обработку")).fill(crate::palette::current().primary)).clicked() {
                 self.start_queue();
             }
             if ui.add_enabled(self.worker.is_some(), action_button(&self.toolbar_icons.stop_queue, crate::settings::text("Остановить")).fill(Color32::from_rgb(144,54,70))).clicked() {
@@ -818,7 +818,7 @@ impl NwbVideoApp {
                 self.auto.attempted=sig;
                 return;
             }
-            if !self.ready() || self.hardware.busy() || self.preview_picker.is_some(){return;}
+            if !self.ready() || self.preview_picker.is_some(){return;}
             self.stop_estimate_and_wait();
             self.auto.attempted=sig.clone();
             self.auto.quick(self.preset.quality_mode);
@@ -834,9 +834,6 @@ impl NwbVideoApp {
             self.invalidate_estimate();
             if p.auto_cq{
                 self.auto.matched.insert(sig,choice.cq);
-                if let Some(key)=self.estimate_key() && let Some(estimate)=self.auto.estimate(){
-                    self.estimate_result=Some((key,Ok(estimate)));
-                }
             }
         }else if p.auto_cq && !self.auto.busy() && ready && !self.auto.matched.contains_key(&sig){
             self.preset.auto_cq=false;
@@ -930,7 +927,7 @@ impl NwbVideoApp {
                 egui::Grid::new(("video_settings_grid",scale.to_bits(),stacked)).max_col_width((controls - 174.*scale - 28.).max(260.)).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
                     ui.colored_label(crate::palette::ink(), crate::settings::text("Кодек"));
                     let mut title=crate::hardware::label(&self.preset.codec);
-                    if self.hardware.busy()||self.depth.busy(){title.push_str(" …")}else if !self.depth.allows(&self.hardware,&self.preset.codec){title.push_str(" ×")}
+                    if self.depth.busy() || (self.hardware.busy() && !self.depth.allows(&self.hardware,&self.preset.codec)){title.push_str(" …")}else if !self.depth.allows(&self.hardware,&self.preset.codec){title.push_str(" ×")}
                     ui.vertical(|ui|{
                     ui.horizontal_wrapped(|ui|{
                         let width=((ui.available_width()-2.*ui.spacing().item_spacing.x)/3.).max(112.);
@@ -1613,15 +1610,15 @@ impl eframe::App for NwbVideoApp {
             egui::Window::new(crate::settings::text("Оборудование")).open(&mut open).resizable(true).default_size([680.,430.]).min_size([330.,190.]).scroll([true,true]).show(&ctx,|ui|{
                 self.hardware.ui(ui);
                 if ui.add_enabled(self.worker.is_none()&&!self.compare.busy()&&!self.hardware.busy(),egui::Button::new(crate::settings::text("Проверить заново"))).clicked(){
-                    self.stop_estimate_and_wait();self.hardware.scan();
+                    self.stop_estimate_and_wait();self.hardware.scan(&self.preset.codec);
                 }
             });self.hardware.report=open;
         }
         self.monitor.timer(&ctx);
         self.settings.show(&ctx,&self.config_dir);
-        if self.settings.download.refresh && !self.hardware.busy(){self.settings.download.refresh=false;self.hardware.experiments=self.settings.experimental;self.hardware.scan();}
+        if self.settings.download.refresh && !self.hardware.busy(){self.settings.download.refresh=false;self.hardware.experiments=self.settings.experimental;self.hardware.scan(&self.preset.codec);}
         if self.hardware.experiments!=self.settings.experimental && !self.hardware.busy(){
-            self.hardware.experiments=self.settings.experimental;self.hardware.scan();
+            self.hardware.experiments=self.settings.experimental;self.hardware.scan(&self.preset.codec);
         }
         if !self.settings.experimental && crate::hardware::experimental(&self.preset.codec){self.preset.codec="hevc_nvenc".into();}
         let toolbar_limit=ui.available_height()*0.32;

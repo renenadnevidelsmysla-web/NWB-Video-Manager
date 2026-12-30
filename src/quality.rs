@@ -55,7 +55,7 @@ impl Goal {
 struct Row {
     p: Preset,
     score: f64,
-    estimate: media::SizeEstimate,
+    estimate: Option<media::SizeEstimate>,
     pass: bool,
 }
 enum Event {
@@ -171,10 +171,6 @@ fn search(
 ) -> Result<Vec<Row>> {
     let exe = media::engine(&original).context(crate::settings::text("Нет FFmpeg"))?;
     let probe = media::find_ffprobe(Some(&exe)).context(crate::settings::text("Нет ffprobe"))?;
-    let info = media::probe_media_interruptible(&path, &probe, Some(stop))?;
-    let (w, h, fps) = media::selected_output_params(&original, &info);
-    let mut results = vec![];
-    ensure!(!goal.resize || w.min(h)>=480, crate::settings::text("Текущая короткая сторона меньше 480. Выберите «Только CQ» или задайте не менее 480p."));
     let dir = tempfile::tempdir()?;
     let clip = dir.path().join("sample.mp4");
     let mut base = original.clone();
@@ -185,9 +181,14 @@ fn search(
     base.preview_enabled = false;
     base.intro_enabled = false;
     base.outro_enabled = false;
+    let timeline = media::Timeline::new(&path,&base,&probe,Some(stop))?;
+    let info = &timeline.main;
+    let (w, h, fps) = media::selected_output_params(&original, info);
+    let mut results = vec![];
+    ensure!(!goal.resize || w.min(h)>=480, crate::settings::text("Текущая короткая сторона меньше 480. Выберите «Только CQ» или задайте не менее 480p."));
     let mut refp = base.clone();
     refp.resolution_mode = "source".into();
-    let (rw, rh, _) = media::selected_output_params(&refp, &info);
+    let (rw, rh, _) = media::selected_output_params(&refp, info);
     for side in levels(w.min(h), goal.resize) {
         let mut p = original.clone();
         if side < w.min(h) {
@@ -216,7 +217,7 @@ fn search(
                 };
                 for &fraction in &times {
                     let t = fraction * (info.video_duration - 3.).max(0.);
-                    media::compare_clip(&path, &base, t, 3., &clip, stop)?;
+                    media::encode_sample(&exe, &probe, &timeline, &path, &base, t, 3., &clip, stop)?;
                     score += metric(&exe, &path, &clip, t, rw, rh, fps, goal.mode == 5, stop)?
                         / times.len() as f64;
                 }
@@ -236,10 +237,12 @@ fn search(
         }
         let pass = best.is_some();
         let (p, score, size) = best.or(last).context(crate::settings::text("Нет проб"))?;
-        let estimate = if let Some(v) = size {
-            v
-        } else {
-            media::estimate_output_size(&exe, &probe, &path, &p, stop)?
+        // Quick mode has a single candidate. Conversion estimates its size
+        // independently after applying CQ. Queue jobs need only the CQ.
+        let estimate = match size {
+            None if original.auto_cq && !goal.resize && goal.mode <= 2 => None,
+            None => Some(media::estimate_output_size(&exe, &probe, &path, &p, stop)?),
+            value => value,
         };
         results.push(Row {
             p,
@@ -254,9 +257,6 @@ impl Auto {
     fn result_key(&self,path:&Path,p:&Preset)->String{
         if p.auto_cq{return signature(path,p);}
         format!("{path:?}{:?}{:?}{:?}{:?}{:?}",self.goal,(&p.fx,&p.audio_plan),p.cuts,p.track.as_ref().map(Arc::as_ptr),serde_json::to_string(p))
-    }
-    pub fn estimate(&self)->Option<media::SizeEstimate>{
-        self.rows.first().filter(|r|r.pass).map(|r|r.estimate.clone())
     }
     pub fn close(&mut self){
         self.open=false;
@@ -278,25 +278,28 @@ impl Auto {
     }
     pub fn poll(&mut self) {
         if let Some(rx) = &self.rx {
-            match rx.try_recv() {
-                Ok(Event::Status(s)) => self.status = s,
-                Ok(Event::Done(r)) => {
-                    self.rx = None;
-                    self.status.clear();
-                    if self.stop.load(Ordering::Relaxed) {
-                        self.status = crate::settings::text("Подбор отменён").into();
-                    } else {
-                        match r {
-                            Ok(rows) => self.rows = rows,
-                            Err(e) => self.status = format!("{e:#}"),
+            loop {
+                match rx.try_recv() {
+                    Ok(Event::Status(s)) => {self.status = s; continue;},
+                    Ok(Event::Done(r)) => {
+                        self.rx = None;
+                        self.status.clear();
+                        if self.stop.load(Ordering::Relaxed) {
+                            self.status = crate::settings::text("Подбор отменён").into();
+                        } else {
+                            match r {
+                                Ok(rows) => self.rows = rows,
+                                Err(e) => self.status = format!("{e:#}"),
+                            }
                         }
                     }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.rx = None;
+                        self.status = crate::settings::text("Анализ остановлен").into();
+                    }
+                    _ => break,
                 }
-                Err(mpsc::TryRecvError::Disconnected) => {
-                    self.rx = None;
-                    self.status = crate::settings::text("Анализ остановлен").into();
-                }
-                _ => {}
+                break;
             }
         }
     }
@@ -338,7 +341,7 @@ impl Auto {
  std::thread::spawn(move||{let r=search(path,p,goal,&tx,&stop);let _=tx.send(Event::Done(r));});
  }
  if !self.status.is_empty(){ui.label(&self.status);}
- let recommended=if self.goal.mode==3 {self.rows.iter().position(|v|v.pass)}else{self.rows.iter().enumerate().filter(|(_,r)|r.pass).min_by_key(|(_,r)|r.estimate.bytes).map(|(i,_)|i)};
+ let recommended=if self.goal.mode==3 {self.rows.iter().position(|v|v.pass)}else{self.rows.iter().enumerate().filter(|(_,r)|r.pass).min_by_key(|(_,r)|r.estimate.as_ref().map(|e|e.bytes)).map(|(i,_)|i)};
  if self.quick_running && !self.busy(){
     self.quick_running=false;
     if let Some(i)=recommended{
@@ -349,7 +352,7 @@ impl Auto {
  }
  if compact{return;}
  for(i,r)in self.rows.iter().enumerate(){ui.horizontal_wrapped(|ui|{
- let e=&r.estimate;
+ let Some(e)=&r.estimate else{return};
  ui.label(format!("{} × {}   CQ {}   ≈ {}   {:+.1}%",e.width,e.height,r.p.cq,media::size_text(e.bytes),100.*(e.bytes as f64/e.original_bytes.max(1) as f64-1.)));
  if self.goal.mode!=3{ui.label(format!("{} {:.4}",if self.goal.mode==5{"VMAF"}else{"SSIM"},r.score));}
  if !r.pass{ui.label(crate::settings::text("Цель не достигнута"));}else if ui.button(if Some(i)==recommended{crate::settings::text("Применить рекомендованный")}else{crate::settings::text("Применить")}).clicked(){apply=Some(r.p.clone());}
@@ -391,9 +394,9 @@ fn automatic_search(){
  let p=Preset{codec:"libx264".into(),..Default::default()};
  let(tx,_rx)=mpsc::channel();let stop=AtomicBool::new(false);
  let rows=search(path.clone(),p.clone(),Goal{resize:true,mode:4,ssim:0.87,..Default::default()},&tx,&stop).unwrap();
- assert_eq!(rows.len(),2);assert!(rows[0].pass);assert_eq!(rows[1].estimate.width,480);
+ assert_eq!(rows.len(),2);assert!(rows[0].pass);assert_eq!(rows[1].estimate.as_ref().unwrap().width,480);
  let rows=search(path,p,Goal{mode:3,mb:1.,..Default::default()},&tx,&stop).unwrap();
- assert_eq!(rows.len(),1);assert!(rows[0].pass);assert!(rows[0].estimate.bytes<=1048576);
+ assert_eq!(rows.len(),1);assert!(rows[0].pass);assert!(rows[0].estimate.as_ref().unwrap().bytes<=1048576);
 }
 
 #[test]
@@ -428,5 +431,26 @@ fn quick_applies_optimal_cq_without_resizing(){
     let mut out=ctx.run_ui(Default::default(),|ui|{assert!(auto.ui(ui,&path,&updated,true).is_none());});
     out.textures_delta.clear();
     assert!(auto.open);
-    assert!(!auto.rows.is_empty());
+    assert!(auto.rows[0].estimate.is_none());
+}
+
+#[test]
+#[ignore = "FFmpeg with libx264"]
+fn quick_matches_full_search_on_two_windows() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("two-windows.mp4");
+    let exe = media::find_ffmpeg().unwrap();
+    assert!(hidden_command(&exe).args(["-v","error","-f","lavfi","-i",
+        "testsrc2=size=480x270:rate=12","-t","8","-c:v","mpeg4"]).arg(&path).status()?.success());
+    let mut p = Preset { codec: "libx264".into(), auto_cq: true, ..Default::default() };
+    let (tx, _) = mpsc::channel();
+    let stop = AtomicBool::new(false);
+    let quick = search(path.clone(),p.clone(),Goal::default(),&tx,&stop)?;
+    p.auto_cq = false;
+    let full = search(path,p,Goal::default(),&tx,&stop)?;
+    assert!(quick[0].pass && full[0].pass);
+    assert_eq!(quick[0].p.cq, full[0].p.cq);
+    assert_eq!(quick[0].score, full[0].score);
+    assert!(quick[0].estimate.is_none() && full[0].estimate.is_some());
+    Ok(())
 }

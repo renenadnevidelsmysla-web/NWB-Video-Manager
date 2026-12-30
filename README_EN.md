@@ -1,6 +1,10 @@
-# NWB Video Manager 11.3.0 — User guide
+# NWB Video Manager 11.4.0 — User guide
 
-## New in 11.3.0
+## New in 11.4.0
+
+Auto quality starts as soon as the selected encoder and source format are ready. Other encoders are checked in the background. CQ is applied before the file size estimate finishes. The quality targets and sample windows stay the same.
+
+## Source limits
 
 Choose **Source** to keep each video’s own resolution and frame rate. Fixed settings are limited by the smallest short edge and lowest FPS in the batch. Older presets and saved queue items still open. Requests above the source limits use the source values.
 
@@ -118,7 +122,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.3.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.4.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

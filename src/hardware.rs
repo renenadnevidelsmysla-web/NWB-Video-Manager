@@ -129,10 +129,20 @@ pub fn options(p: &Preset, fmt: &str) -> Vec<String> {
     }
     a
 }
+// A pending probe must never be treated as a successful (empty) diagnostic.
+enum Probe {
+    Checked(usize, bool, String),
+    Finished,
+}
+fn probe_order(preferred: &str) -> Vec<usize> {
+    let mut order: Vec<_> = (0..CODECS.len()).collect();
+    order.sort_by_key(|&i| CODECS[i] != preferred);
+    order
+}
 type Checks = Vec<[String; 2]>;
 #[derive(Default)]
 pub struct Hardware {
-    rx: Option<mpsc::Receiver<Checks>>,
+    rx: Option<mpsc::Receiver<Probe>>,
     checks: Checks,
     stop: Arc<AtomicBool>,
     pub report: bool,
@@ -156,23 +166,29 @@ impl Hardware {
     }
     pub fn poll(&mut self) -> bool {
         if let Some(rx) = &self.rx {
-            match rx.try_recv() {
-                Ok(v) => {
-                    self.checks = v;
-                    self.rx = None;
-                    return true;
+            loop {
+                match rx.try_recv() {
+                    Ok(Probe::Checked(i, ten, msg)) => self.checks[i][ten as usize] = msg,
+                    Ok(Probe::Finished) => {
+                        self.rx = None;
+                        return true;
+                    }
+                    Err(mpsc::TryRecvError::Disconnected) => {
+                        self.rx = None;
+                        break;
+                    }
+                    Err(mpsc::TryRecvError::Empty) => break,
                 }
-                Err(mpsc::TryRecvError::Disconnected) => self.rx = None,
-                _ => {}
             }
         }
         false
     }
-    pub fn scan(&mut self) {
+    pub fn scan(&mut self, preferred: &str) {
         if self.busy() {
             return;
         }
-        self.checks.clear();
+        self.checks = vec![["…".into(), "…".into()]; CODECS.len()];
+        let order = probe_order(preferred);
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         let experiments=self.experiments || cfg!(test);
@@ -190,100 +206,102 @@ impl Hardware {
                 })
                 .filter(|o| o.status.success())
                 .map(|o| String::from_utf8_lossy(&o.stdout).into_owned());
-            let checks = CODECS
-                .iter()
-                .map(|&c| {
-                    [false, true].map(|ten| {
-                        if experimental(c) && !experiments{return "Disabled".into();}
-                        let alt=if experimental(c){engine(&Preset{codec:c.into(),..Default::default()})}else{None};
-                        let Some(exe) = alt.as_ref().or(exe.as_ref()) else {
-                            return crate::settings::text("Комплект FFmpeg не найден").into();
-                        };
-                        if stop.load(Ordering::Relaxed) {
-                            return "Остановлено".into();
+            let check = |c: &str, ten: bool| -> String {
+                if experimental(c) && !experiments{return "Disabled".into();}
+                let alt=if experimental(c){engine(&Preset{codec:c.into(),..Default::default()})}else{None};
+                let Some(exe) = alt.as_ref().or(exe.as_ref()) else {
+                    return crate::settings::text("Комплект FFmpeg не найден").into();
+                };
+                if stop.load(Ordering::Relaxed) {
+                    return "Остановлено".into();
+                }
+                if !experimental(c) && list
+                    .as_ref()
+                    .is_some_and(|names| !names.split_whitespace().any(|name| name == c))
+                {
+                    return crate::settings::text("Нет в сборке FFmpeg").into();
+                }
+                let fmt = if c=="libvvenc" || (ten && cpu(c)) {"yuv420p10le"}else if cpu(c){"yuv420p"}else if ten {
+                    "p010le"
+                } else if c.ends_with("nvenc") {
+                    "yuv420p"
+                } else {
+                    "nv12"
+                };
+                let p = Preset {
+                    codec: c.into(),
+                    cq: 28,
+                    ..Default::default()
+                };
+                let mut cmd = hidden_command(exe);
+                if c.ends_with("_vaapi") { cmd.arg("-vaapi_device").arg(va_device()); }
+                cmd.args([
+                    "-nostdin",
+                    "-v",
+                    "error",
+                    "-f",
+                    "lavfi",
+                    "-i",
+                    &format!("testsrc2=size={}:rate=30,format={fmt}{}",if cpu(c){"320x180"}else{"1280x720"},if c.ends_with("_vaapi"){",hwupload"}else{""}),
+                    "-frames:v",
+                    "4",
+                    "-an",
+                ])
+                .args(options(&p, &format!("+{fmt}")))
+                .args(["-f", "null", "-"]);
+                let timeout = Arc::new(AtomicBool::new(false));
+                let flag = timeout.clone();
+                let (done, wait) = mpsc::channel::<()>();
+                let cancel = stop.clone();
+                std::thread::spawn(move || {
+                    for _ in 0..100 {
+                        if wait.recv_timeout(Duration::from_millis(100)).is_ok() {
+                            return;
                         }
-                        if !experimental(c) && list
-                            .as_ref()
-                            .is_some_and(|names| !names.split_whitespace().any(|name| name == c))
-                        {
-                            return crate::settings::text("Нет в сборке FFmpeg").into();
+                        if cancel.load(Ordering::Relaxed) {
+                            break;
                         }
-                        let fmt = if c=="libvvenc" || (ten && cpu(c)) {"yuv420p10le"}else if cpu(c){"yuv420p"}else if ten {
-                            "p010le"
-                        } else if c.ends_with("nvenc") {
-                            "yuv420p"
+                    }
+                    flag.store(true, Ordering::Relaxed);
+                });
+                let result = output_interruptible(&mut cmd, Some(&timeout));
+                let _ = done.send(());
+                match result {
+                    Ok(o) if o.status.success() => String::new(),
+                    Ok(o) => {
+                        let e = String::from_utf8_lossy(&o.stderr);
+                        if e.contains("Driver does not support the required nvenc API version") {
+                            let hint = if crate::settings::english() {
+                                "NVENC API mismatch. Use a compatible FFmpeg build (Pascal: API 13.0, driver 580)."
+                            } else {
+                                "Версии NVENC несовместимы. Нужна совместимая сборка FFmpeg (Pascal — API 13.0, драйвер 580)."
+                            };
+                            format!("{} {}", hint, e.lines().find(|l| l.contains("Required:")).unwrap_or(""))
+                        } else if e.contains("Unknown encoder") {
+                            crate::settings::text("Нет в сборке FFmpeg").into()
                         } else {
-                            "nv12"
-                        };
-                        let p = Preset {
-                            codec: c.into(),
-                            cq: 28,
-                            ..Default::default()
-                        };
-                        let mut cmd = hidden_command(exe);
-                        if c.ends_with("_vaapi") { cmd.arg("-vaapi_device").arg(va_device()); }
-                        cmd.args([
-                            "-nostdin",
-                            "-v",
-                            "error",
-                            "-f",
-                            "lavfi",
-                            "-i",
-                            &format!("testsrc2=size={}:rate=30,format={fmt}{}",if cpu(c){"320x180"}else{"1280x720"},if c.ends_with("_vaapi"){",hwupload"}else{""}),
-                            "-frames:v",
-                            "4",
-                            "-an",
-                        ])
-                        .args(options(&p, &format!("+{fmt}")))
-                        .args(["-f", "null", "-"]);
-                        let timeout = Arc::new(AtomicBool::new(false));
-                        let flag = timeout.clone();
-                        let (done, wait) = mpsc::channel::<()>();
-                        let cancel = stop.clone();
-                        std::thread::spawn(move || {
-                            for _ in 0..100 {
-                                if wait.recv_timeout(Duration::from_millis(100)).is_ok() {
-                                    return;
-                                }
-                                if cancel.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                            }
-                            flag.store(true, Ordering::Relaxed);
-                        });
-                        let result = output_interruptible(&mut cmd, Some(&timeout));
-                        let _ = done.send(());
-                        match result {
-                            Ok(o) if o.status.success() => String::new(),
-                            Ok(o) => {
-                                let e = String::from_utf8_lossy(&o.stderr);
-                                if e.contains("Driver does not support the required nvenc API version") {
-                                    let hint = if crate::settings::english() {
-                                        "NVENC API mismatch. Use a compatible FFmpeg build (Pascal: API 13.0, driver 580)."
-                                    } else {
-                                        "Версии NVENC несовместимы. Нужна совместимая сборка FFmpeg (Pascal — API 13.0, драйвер 580)."
-                                    };
-                                    format!("{} {}", hint, e.lines().find(|l| l.contains("Required:")).unwrap_or(""))
-                                } else if e.contains("Unknown encoder") {
-                                    crate::settings::text("Нет в сборке FFmpeg").into()
-                                } else {
-                                    crate::local_format!("Сбой запуска • {}","{nwb_part0} {}",[nwb_part0="Launch failed •"],
-                                        e.chars().take(360).collect::<String>()
-                                    )
-                                }
-                            }
-                            Err(e) => {
-                                if timeout.load(Ordering::Relaxed) {
-                                    crate::settings::text("Истекло время проверки").into()
-                                } else {
-                                    e.to_string()
-                                }
-                            }
+                            crate::local_format!("Сбой запуска • {}","{nwb_part0} {}",[nwb_part0="Launch failed •"],
+                                e.chars().take(360).collect::<String>()
+                            )
                         }
-                    })
-                })
-                .collect();
-            let _ = tx.send(checks);
+                    }
+                    Err(e) => {
+                        if timeout.load(Ordering::Relaxed) {
+                            crate::settings::text("Истекло время проверки").into()
+                        } else {
+                            e.to_string()
+                        }
+                    }
+                }
+            };
+            for i in order {
+                for ten in [false, true] {
+                    if stop.load(Ordering::Relaxed) { return; }
+                    let msg = check(CODECS[i], ten);
+                    if tx.send(Probe::Checked(i, ten, msg)).is_err() { return; }
+                }
+            }
+            let _ = tx.send(Probe::Finished);
         });
     }
     pub fn ui(&mut self, ui: &mut eframe::egui::Ui) {
@@ -324,6 +342,27 @@ impl Hardware {
 mod tests {
     use super::*;
     #[test]
+    fn selected_encoder_ready_before_scan_finishes() {
+        let i = probe_order("hevc_qsv")[0];
+        assert_eq!(CODECS[i], "hevc_qsv");
+        let (tx, rx) = mpsc::channel();
+        let mut h = Hardware::default();
+        h.rx = Some(rx);
+        h.checks = vec![["…".into(),"…".into()]; CODECS.len()];
+        tx.send(Probe::Checked(i, false, String::new())).unwrap();
+        assert!(!h.poll() && h.busy());
+        let mut depth = Depth::default();
+        assert!(depth.allows(&h, "hevc_qsv"));
+        assert!(!depth.allows(&h, "hevc_nvenc"));
+        depth.preserve = true;
+        depth.ten = true;
+        assert!(!depth.allows(&h, "hevc_qsv"));
+        tx.send(Probe::Checked(i, true, String::new())).unwrap();
+        tx.send(Probe::Finished).unwrap();
+        assert!(h.poll() && !h.busy());
+        assert!(depth.allows(&h, "hevc_qsv"));
+    }
+    #[test]
     fn profiles_and_gates() {
         let mut hw = Hardware::default();
         hw.checks = vec![["no".into(), "no".into()]; 6];
@@ -352,7 +391,7 @@ mod tests {
     #[ignore = "requires FFmpeg"]
     fn actual_scan() {
         let mut h = Hardware::default();
-        h.scan();
+        h.scan("hevc_nvenc");
         for _ in 0..1300 {
             if h.poll() {
                 assert_eq!(h.checks.len(), CODECS.len());

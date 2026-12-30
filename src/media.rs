@@ -554,18 +554,18 @@ struct ClipInput {
 }
 
 #[derive(Clone)]
-struct Timeline {
+pub(crate) struct Timeline {
     joins:Vec<(PathBuf,MediaInfo)>,
     kept: Vec<crate::edit::Span>,
     main_length:f64,
-    main: MediaInfo,
+    pub(crate) main: MediaInfo,
     intro: Option<(PathBuf, MediaInfo)>,
     outro: Option<(PathBuf, MediaInfo)>,
     preview_duration: f64,
     full_duration: f64,
 }
 impl Timeline {
-    fn new(source: &Path, preset: &Preset, ffprobe: &Path, cancel: Option<&AtomicBool>) -> Result<Self> {
+    pub(crate) fn new(source: &Path, preset: &Preset, ffprobe: &Path, cancel: Option<&AtomicBool>) -> Result<Self> {
         let main = probe_media_interruptible(source, ffprobe, cancel)?;
         let mut joins=Vec::new();
         for path in &preset.fx.join {joins.push((path.clone(),probe_media_interruptible(path,ffprobe,cancel)?));}
@@ -1888,17 +1888,24 @@ Dialogue: 1,0:00:00.50,0:00:09.00,Default,,0,0,0,,{\pos(90,160)\b1}Привет,
     }
 }
 
+// SSIM/VMAF read the encoded sample directly. Only Comparison needs its
+// measured duration and projected size. Reuse one timeline per CQ search.
+pub(crate) fn encode_sample(exe:&Path, probe:&Path, timeline:&Timeline, source:&Path,
+    p:&Preset, start:f64, length:f64, path:&Path, cancel:&AtomicBool) -> Result<()> {
+    let duration = timeline.main.video_duration;
+    if start >= duration { bail!(crate::settings::text("Начало за пределами видео")) }
+    let window = SizeSample{clip:"main", start, length:length.min(duration-start), timeline_start:start};
+    let (args,span) = build_timeline_command(exe,source,p,path,path.parent().unwrap(),timeline,Some(window),Some(cancel))?;
+    run_encode_graph(exe,probe,timeline,p,args,span,path,cancel,|_,_|{},true)
+}
+
 pub fn compare_clip(source:&Path,p:&Preset,start:f64,length:f64,path:&Path,cancel:&AtomicBool)->Result<(crate::player::Reference,u64,f64)>{
  let exe=engine(p).context(crate::settings::text("Нет FFmpeg"))?;
  let probe=find_ffprobe(Some(&exe)).context(crate::settings::text("Нет ffprobe"))?;
  let timeline=Timeline::new(source,p,&probe,Some(cancel))?;
+ encode_sample(&exe,&probe,&timeline,source,p,start,length,path,cancel)?;
  let info=&timeline.main;
  let duration=info.video_duration;
- if start>=duration{bail!(crate::settings::text("Начало за пределами видео"))}
- let length=length.min(duration-start);
- let window=SizeSample{clip:"main",start,length,timeline_start:start};
- let (args,span)=build_timeline_command(&exe,source,p,path,path.parent().unwrap(),&timeline,Some(window),Some(cancel))?;
- run_encode_graph(&exe,&probe,&timeline,p,args,span,path,cancel,|_,_|{},true)?;
  let actual=probe_media_interruptible(path,&probe,Some(cancel))?;
  if actual.video_duration<=0.{bail!(crate::settings::text("Пустая проба"))}
  let projected=fs::metadata(path)?.len() as f64*duration/actual.video_duration;
