@@ -53,26 +53,50 @@ jobs:
             packaging/NWB_VIDEO_11_1_0_*.exe
   package:
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - run: |
+      - name: Fetch and verify the Linux runtime
+        timeout-minutes: 4
+        run: |
           file=NWB_VIDEO_6_2_3_Linux_x86_64.tar.gz
-          curl -fsSL --retry 3 "https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/download/v6.2.3/$file" -o old.tgz
+          curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 3 "https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/download/v6.2.3/$file" -o old.tgz
           echo "be17f76dcc3efc81c239597ef442bc1f6fa8acd7e7fe82a805ab59da832a64bb  old.tgz" | sha256sum -c -
           mkdir -p old target/release
           tar xzf old.tgz -C old --strip-components=1
           mv old/runtime .
+      - name: Install Linux build dependencies
+        timeout-minutes: 6
+        run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libwayland-dev libffi-dev ffmpeg fonts-dejavu-core
           rustup toolchain install 1.95.0 --profile minimal
+      - name: Run the Rust test suite
+        timeout-minutes: 8
+        run: |
           cargo +1.95.0 test --locked --features eframe/x11
+      - name: Build the Linux release
+        timeout-minutes: 10
+        run: |
           cargo +1.95.0 build --locked --release --features eframe/x11
-          curl -fsSL --retry 3 https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-28-13-27/ffmpeg-N-131011-gd65878e7c9-linux64-gpl.tar.xz -o pack.tar.xz
+      - name: Fetch and verify extended FFmpeg
+        timeout-minutes: 5
+        run: |
+          curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 3 https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-28-13-27/ffmpeg-N-131011-gd65878e7c9-linux64-gpl.tar.xz -o pack.tar.xz
           NWB_PACK="$PWD/pack.tar.xz" cargo +1.95.0 test --locked --features eframe/x11 -- --ignored verify_unpack
           mkdir extended
           tar xf pack.tar.xz --strip-components=2 -C extended --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
+      - name: Test encoding and media processing
+        timeout-minutes: 5
+        run: |
           PATH="$PWD/extended:$PATH" cargo +1.95.0 test --locked --features eframe/x11 -- --ignored smart:: delete_only_after_decodable_export automatic_search preserve_nominal_thirty quick_applies_optimal_cq_without_resizing subtitle_opacity_frames
+      - name: Package and check Linux installation
+        timeout-minutes: 3
+        run: |
           bash packaging/package-linux.sh
+      - name: Check bundled FFmpeg and queue
+        timeout-minutes: 4
+        run: |
           export PATH="$PWD/NWB_VIDEO_11_1_0_Linux_x86_64:$PATH"
           timeout -k 10 180 cargo +1.95.0 test --locked --features eframe/x11 -- --ignored ffmpeg_v4_timeline_samples_smoke embedded_roundtrip preview_tracks_and_limiter bars_wave finish_current_leaves_rest_pending
       - uses: actions/upload-artifact@v4
@@ -100,6 +124,10 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          if gh release view v11.1.0 >/dev/null 2>&1; then
+            echo "Version 11.1.0 has already been published."
+            exit 0
+          fi
           cd dist
           sha256sum NWB_VIDEO_11_1_0_{Linux_x86_64.tar.gz,Setup_x64.exe,Portable_x64.zip} > NWB_VIDEO_11_1_0_SHA256.txt
           gh release create v11.1.0 --target "$GITHUB_SHA" --title "NWB Video Manager 11.1.0" --notes-file ../packaging/notes-1110.md NWB_VIDEO_11_1_0_*
