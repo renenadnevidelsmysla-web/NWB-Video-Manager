@@ -42,16 +42,27 @@ impl Default for Goal {
 }
 impl Goal {
     fn threshold(self) -> f64 {
-        [0.985, 0.96, 0.92, self.mb * 1048576., self.ssim, self.vmaf][self.mode]
+        [0.985, 0.975, 0.92, self.mb * 1048576., self.ssim, self.vmaf][self.mode]
     }
-    // Keep the search and its SSIM measurements unchanged. Apply the
-    // quality margin once, before estimating size or handing CQ to the queue.
+    // Apply the margin once, before estimating size or handing CQ to the queue.
     fn output_cq(self, tested: u8) -> u8 {
         if self.mode <= 2 {
             ((u16::from(tested) * 9 + 5) / 10).clamp(1, 51) as u8
         } else {
             tested
         }
+    }
+    // Stop at the last probe that still rounds to an acceptable output CQ.
+    // Use the same quality bands as the slider, including its AV1 scale.
+    fn probe_ceiling(self, p: &Preset) -> i32 {
+        let limits = crate::cq::limits(p);
+        let max_output = match self.mode {
+            0 => limits[2], // High or better
+            1 => limits[1], // Medium or better
+            _ => return 51,
+        };
+        let last = (1u8..=51).rev().find(|&q| self.output_cq(q) <= max_output);
+        i32::from(last.unwrap_or(1))
     }
     fn pass(self, score: f64, size: u64) -> bool {
         if self.mode == 3 {
@@ -257,13 +268,15 @@ fn search(
         let cache = if builtin && stamp(&path).is_some() {
             Some(format!("{}|{exe:?}|{:?}|{rw}x{rh}",video_key(&path,&p),stamp(&exe)))
         } else { None };
+        let ceiling = goal.probe_ceiling(&p);
         let mut low = 1i32;
         let mut high = 51i32;
         let mut best = None;
         let mut last = None;
         while low <= high {
             ensure!(!stop.load(Ordering::Relaxed), crate::settings::text("Подбор отменён"));
-            let cq = (low + high) / 2;
+            // Preserve shared binary-search probes until a profile hits its limit.
+            let cq = ((low + high) / 2).min(ceiling);
             p.cq = cq as u8;
             let _ = tx.send(Event::Status(crate::local_format!("Проверка   {side}p   ·   CQ {cq}","{nwb_part0}   {side}{nwb_part2} {cq}",[nwb_part0="Testing",nwb_part2="p   ·   CQ"])));
             let mut score = 0.;
@@ -299,6 +312,9 @@ fn search(
             let value = (p.clone(), score, size);
             if pass {
                 best = Some(value);
+                if cq == ceiling && goal.mode != 3 {
+                    break;
+                }
             } else {
                 last = Some(value);
             }
@@ -466,6 +482,29 @@ fn quality_margin_only_for_builtin_profiles() {
         }
     }
 }
+#[test]
+fn optimal_threshold_and_profile_limits() {
+    let optimal = Goal::default();
+    assert!(!optimal.pass(0.9749, 0));
+    assert!(optimal.pass(0.975, 0));
+    assert_eq!(optimal.output_cq(47), 42);
+    for codec in crate::hardware::CODECS {
+        let p = Preset { codec: codec.into(), ..Default::default() };
+        let (quality, balanced) = if codec.starts_with("av1_") { (30, 36) } else { (28, 32) };
+        for mode in 0..=5 {
+            let goal = Goal { mode, ..optimal };
+            let last = goal.probe_ceiling(&p) as u8;
+            if mode >= 2 {
+                assert_eq!(last, 51);
+                continue;
+            }
+            let limit = if mode == 0 { quality } else { balanced };
+            assert_eq!(goal.output_cq(last), limit, "{codec}");
+            assert!(goal.output_cq(last + 1) > limit);
+        }
+    }
+}
+
 #[test]
 fn floor() {
     assert_eq!(levels(1080, true), [1080, 720, 480]);

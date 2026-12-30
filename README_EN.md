@@ -2,7 +2,7 @@
 
 ## New in 12.0.0
 
-- **Quality**, **Optimal** and **Economy** share completed SSIM measurements. Supported FFmpeg builds encode and compare a video sample in one process. If loopback decoding is unavailable, the app automatically uses MP4 samples. The thresholds and 10% CQ reduction are unchanged.
+- **Quality**, **Optimal** and **Economy** share completed SSIM measurements. Supported FFmpeg builds encode and compare a video sample in one process. If loopback decoding is unavailable, the app automatically uses MP4 samples. Optimal now targets SSIM 0.975. The 10% CQ reduction still applies.
 - Conversion now estimates size from short samples spread across the timeline. It takes extra samples for variable content or when the output may be close to the original size. The quick estimate can be less accurate. Select **Detailed size estimate** for the longer analysis. Target-size mode and batch savings checks still use detailed sampling.
 - Recent estimates are reused within the session. **Recalculate** requests fresh measurements. Changing the preset while a size estimate runs no longer waits for FFmpeg to exit on the UI thread.
 
@@ -71,7 +71,7 @@ Moving the slider to the right raises quality. CQ ranges from 51 on the left to 
 Choose **Quality**, **Optimal** (default) or **Economy** above the codec. Moving the slider switches to manual CQ. For advanced options, open **Auto quality** in Comparison.
 
 - **CQ only** keeps the selected dimensions. The resolution search also tries smaller short edges of 2160, 1440, 1080, 720 and 480 pixels while preserving aspect ratio. Below 480 pixels use CQ only.
-- Maximum quality, optimal and economy target SSIM values of 0.985, 0.960 and 0.920. You can set a custom SSIM or VMAF threshold. Measurements compare 8-bit YUV 4:2:0 frames, so inspect HDR and 10-bit footage manually.
+- Maximum quality, optimal and economy target SSIM values of 0.985, 0.975 and 0.920. After rounding, Quality caps CQ at 28 and Optimal at 32 (30 and 36 for AV1). These limits follow the slider labels and may increase file size. You can set a custom SSIM or VMAF threshold. Measurements compare 8-bit YUV 4:2:0 frames, so inspect HDR and 10-bit footage manually.
 - A binary search finds the highest tested CQ meeting the quality threshold. The recommendation favors the smallest estimated result. For a size target, it seeks the lowest tested CQ within budget and favors higher resolution.
 - Quality uses one or two unedited samples up to three seconds long. Smaller frames are scaled back for comparison. Size estimates include edits, additional clips, sound and subtitles. Target-size mode measures size alone. One MB in this calculation is 1,048,576 bytes. The estimate cannot guarantee a hard limit.
 

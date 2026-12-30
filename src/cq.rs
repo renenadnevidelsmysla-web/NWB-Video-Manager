@@ -15,7 +15,7 @@ pub fn read<'de, D: serde::Deserializer<'de>>(d: D) -> Result<u8, D::Error> {
 pub fn value(_: &str, q: u8) -> String {
     q.clamp(1, 51).to_string()
 }
-fn limits(p: &Preset) -> [u8; 4] {
+pub(crate) fn limits(p: &Preset) -> [u8; 4] {
     if p.codec.starts_with("av1_") {
         [44, 40, 36, 30]
     } else {
