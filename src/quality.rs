@@ -56,9 +56,11 @@ impl Goal {
     // Use the same quality bands as the slider, including its AV1 scale.
     fn probe_ceiling(self, p: &Preset) -> i32 {
         let limits = crate::cq::limits(p);
-        let max_output = match self.mode {
-            0 => limits[2], // High or better
-            1 => limits[1], // Medium or better
+        // For AV1, use the two highest bands to keep Optimal at CQ 36.
+        let max_output = match (self.mode, p.codec.starts_with("av1_")) {
+            (0, true) => limits[3],
+            (1, true) | (0, false) => limits[2],
+            (1, false) => limits[1],
             _ => return 51,
         };
         let last = (1u8..=51).rev().find(|&q| self.output_cq(q) <= max_output);
@@ -599,6 +601,10 @@ fn profile_measurements_are_shared_only_for_matching_video() -> Result<()> {
     let mut p = Preset::default();
     let key = (video_key(&path,&p), 26);
     assert_eq!(measured(&key,|| Ok(0.962))?,0.962);
+    for codec in ["hevc_qsv", "hevc_amf", "hevc_vaapi"] {
+        let other = Preset { codec: codec.into(), ..p.clone() };
+        assert_ne!(key.0, video_key(&path, &other));
+    }
     p.quality_mode=2;
     assert_eq!(measured(&(video_key(&path,&p),26),|| panic!("duplicate probe"))?,0.962);
     p.improve=true;
