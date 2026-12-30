@@ -85,9 +85,36 @@ pub struct Auto {
     rx: Option<mpsc::Receiver<Event>>,
     stop: Arc<AtomicBool>,
 }
-pub fn signature(path:&Path,p:&Preset)->String{
-    format!("{path:?}|{:?}",(&p.codec,&p.nvenc_preset,p.improve,p.quality_mode,p.copy_source_params,&p.resolution_mode,p.width,p.height,&p.fps_mode,p.fps))
+fn stamp(path: &Path) -> Option<(u64,std::time::SystemTime)> {
+    let m = path.metadata().ok()?;
+    Some((m.len(),m.modified().ok()?))
 }
+fn video_key(path: &Path, p: &Preset) -> String {
+    format!("{path:?}|{:?}|{:?}",stamp(path),(&p.codec,&p.nvenc_preset,p.improve,
+        p.copy_source_params,&p.resolution_mode,p.width,p.height,&p.fps_mode,p.fps))
+}
+pub fn signature(path:&Path,p:&Preset)->String{
+    format!("{}|{}",video_key(path,p),p.quality_mode)
+}
+
+// Store only completed SSIM measurements, never frames or temporary files.
+// All three profiles search the same curve using different thresholds.
+type Scores = std::collections::VecDeque<((String,u8),f64)>;
+static SCORES: std::sync::Mutex<Scores> = std::sync::Mutex::new(Scores::new());
+pub fn reset_scores() {
+    SCORES.lock().unwrap().clear();
+}
+fn measured(key: &(String,u8), compute: impl FnOnce() -> Result<f64>) -> Result<f64> {
+    if let Some((_,score)) = SCORES.lock().unwrap().iter().find(|(k,_)| k==key) {
+        return Ok(*score);
+    }
+    let score = compute()?;
+    let mut scores = SCORES.lock().unwrap();
+    if scores.len() >= 256 { scores.pop_front(); }
+    scores.push_back((key.clone(),score));
+    Ok(score)
+}
+
 pub fn optimal(path:&Path,p:&Preset,stop:&AtomicBool)->Result<u8>{
     let (tx,_)=mpsc::channel();
     let rows=search(path.to_owned(),p.clone(),Goal{mode:p.quality_mode.min(2),..Default::default()},&tx,stop)?;
@@ -121,9 +148,7 @@ fn metric(
     stop: &AtomicBool,
 ) -> Result<f64> {
     let filter = if vmaf { "libvmaf=model=path=vmaf_v0.6.1.json:shortest=1" } else { "ssim=shortest=1" };
-    let g = format!(
-        "[0:V:0]setpts=PTS-STARTPTS,scale={w}:{h}:flags=lanczos,setsar=1,fps={fps:.6},format=yuv420p,settb=AVTB[a];[1:V:0]setpts=PTS-STARTPTS,scale={w}:{h}:flags=lanczos,setsar=1,fps={fps:.6},format=yuv420p,settb=AVTB[b];[b][a]{filter}[out]"
-    );
+    let g = metric_graph("0:V:0","1:V:0",w,h,fps,filter);
     let mut cmd = hidden_command(exe);
     // NWB_EXTERNAL_VMAF
     if vmaf {
@@ -156,7 +181,28 @@ fn metric(
         "null",
         "-",
     ]);
-    let out = media::output_interruptible(&mut cmd, Some(stop))?;
+    read_metric(&mut cmd,filter,vmaf,stop)
+}
+
+fn metric_graph(reference:&str,encoded:&str,w:u32,h:u32,fps:f64,filter:&str)->String {
+    format!(
+        "[{reference}]setpts=PTS-STARTPTS,scale={w}:{h}:flags=lanczos,setsar=1,fps={fps:.6},format=yuv420p,settb=AVTB[a];[{encoded}]setpts=PTS-STARTPTS,scale={w}:{h}:flags=lanczos,setsar=1,fps={fps:.6},format=yuv420p,settb=AVTB[b];[b][a]{filter}[out]"
+    )
+}
+
+fn loopback(exe:&Path,path:&Path,base:&Preset,timeline:&media::Timeline,t:f64,
+            dir:&Path,w:u32,h:u32,fps:f64,stop:&AtomicBool)->Result<f64> {
+    let (args, reference) = media::loopback_args(exe,timeline,path,base,t,dir,stop)?;
+    let filter = "ssim=shortest=1";
+    let graph = metric_graph(&format!("{reference}:V:0"),"dec:0",w,h,fps,filter);
+    let mut cmd = hidden_command(exe);
+    cmd.args(["-nostdin","-nostats"]).args(args).args(["-filter_complex",&graph,
+        "-map","[out]","-an","-c:v","rawvideo","-threads:v","1","-f","null","-"]);
+    read_metric(&mut cmd,filter,false,stop)
+}
+
+fn read_metric(cmd:&mut std::process::Command,filter:&str,vmaf:bool,stop:&AtomicBool)->Result<f64> {
+    let out = media::output_interruptible(cmd, Some(stop))?;
     let log = String::from_utf8_lossy(&out.stderr);
     ensure!(
         out.status.success(),
@@ -184,6 +230,8 @@ fn search(
     let dir = tempfile::tempdir()?;
     let clip = dir.path().join("sample.mp4");
     let mut base = original.clone();
+    // Audio does not participate in the picture metric.
+    base.audio_plan = Some(Vec::new());
     base.track = None; base.extra_tracks.clear();
     base.cuts.clear();
     base.fx = Default::default();
@@ -199,11 +247,16 @@ fn search(
     let mut refp = base.clone();
     refp.resolution_mode = "source".into();
     let (rw, rh, _) = media::selected_output_params(&refp, info);
+    let builtin = goal.mode <= 2;
+    let mut inline = builtin && !info.legacy_rotation && info.rotation.abs() < 0.001;
     for side in levels(w.min(h), goal.resize) {
         let mut p = original.clone();
         if side < w.min(h) {
             p.resolution_mode = format!("{side}p");
         }
+        let cache = if builtin && stamp(&path).is_some() {
+            Some(format!("{}|{exe:?}|{:?}|{rw}x{rh}",video_key(&path,&p),stamp(&exe)))
+        } else { None };
         let mut low = 1i32;
         let mut high = 51i32;
         let mut best = None;
@@ -220,17 +273,27 @@ fn search(
             } else {
                 base.cq = p.cq;
                 base.resolution_mode = p.resolution_mode.clone();
-                let times = if info.video_duration <= 6. {
-                    vec![0.]
-                } else {
-                    vec![0.18, 0.68]
+                let mut measure = || -> Result<f64> {
+                    let times: &[f64] = if info.video_duration <= 6. { &[0.] } else { &[0.18, 0.68] };
+                    let mut sum = 0.;
+                    for &fraction in times {
+                        let t = fraction * (info.video_duration - 3.).max(0.);
+                        if inline {
+                            match loopback(&exe,&path,&base,&timeline,t,dir.path(),rw,rh,fps,stop) {
+                                Ok(value) => {sum += value; continue;}
+                                Err(e) if stop.load(Ordering::Relaxed) => return Err(e),
+                                // Older FFmpeg or an unsupported loopback decoder.
+                                Err(_) => inline = false,
+                            }
+                        }
+                        media::encode_sample(&exe,&probe,&timeline,&path,&base,t,3.,&clip,stop)?;
+                        sum += metric(&exe,&path,&clip,t,rw,rh,fps,goal.mode==5,stop)?;
+                    }
+                    Ok(sum / times.len() as f64)
                 };
-                for &fraction in &times {
-                    let t = fraction * (info.video_duration - 3.).max(0.);
-                    media::encode_sample(&exe, &probe, &timeline, &path, &base, t, 3., &clip, stop)?;
-                    score += metric(&exe, &path, &clip, t, rw, rh, fps, goal.mode == 5, stop)?
-                        / times.len() as f64;
-                }
+                score = if let Some(key) = &cache {
+                    measured(&(key.clone(),p.cq), measure)?
+                } else { measure()? };
             }
             let pass = goal.pass(score, size.as_ref().map_or(0, |x| x.bytes));
             let value = (p.clone(), score, size);
@@ -486,5 +549,47 @@ fn quick_matches_full_search_on_two_windows() -> Result<()> {
     assert_eq!(quick[0].p.cq, full[0].p.cq);
     assert_eq!(quick[0].score, full[0].score);
     assert!(quick[0].estimate.is_none() && full[0].estimate.is_some());
+    Ok(())
+}
+
+#[test]
+fn profile_measurements_are_shared_only_for_matching_video() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("input.mp4");
+    std::fs::write(&path, b"one")?;
+    let mut p = Preset::default();
+    let key = (video_key(&path,&p), 26);
+    assert_eq!(measured(&key,|| Ok(0.962))?,0.962);
+    p.quality_mode=2;
+    assert_eq!(measured(&(video_key(&path,&p),26),|| panic!("duplicate probe"))?,0.962);
+    p.improve=true;
+    assert_ne!(key.0,video_key(&path,&p));
+    p.improve=false;
+    std::fs::write(&path,b"two clips")?;
+    assert_ne!(key.0,video_key(&path,&p));
+    let key=(video_key(&path,&p),26);
+    assert!(measured(&key,|| anyhow::bail!("cancelled")).is_err());
+    assert_eq!(measured(&key,|| Ok(0.91))?,0.91);
+    Ok(())
+}
+
+#[test]
+#[ignore = "FFmpeg 7+ with MPEG-4 and SSIM"]
+fn loopback_agrees_with_mp4_probe() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("input.mp4");
+    let sample = dir.path().join("probe.mp4");
+    let exe = media::find_ffmpeg().unwrap();
+    let probe = media::find_ffprobe(Some(&exe)).unwrap();
+    assert!(hidden_command(&exe).args(["-v","error","-f","lavfi","-i",
+        "testsrc2=size=480x270:rate=24","-t","6","-c:v","mpeg4","-q:v","3"]).arg(&path).status()?.success());
+    let p=Preset{codec:"mpeg4".into(),audio_plan:Some(vec![]),..Default::default()};
+    let stop=AtomicBool::new(false);
+    let timeline=media::Timeline::new(&path,&p,&probe,Some(&stop))?;
+    let score=loopback(&exe,&path,&p,&timeline,1.25,dir.path(),480,270,24.,&stop)?;
+    assert!(!sample.exists());
+    media::encode_sample(&exe,&probe,&timeline,&path,&p,1.25,3.,&sample,&stop)?;
+    let legacy=metric(&exe,&path,&sample,1.25,480,270,24.,false,&stop)?;
+    assert!((score-legacy).abs()<0.0001,"{score} vs {legacy}");
     Ok(())
 }

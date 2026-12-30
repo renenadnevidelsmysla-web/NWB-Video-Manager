@@ -1068,6 +1068,52 @@ pub fn run_encode(
     Ok(())
 }
 
+// Keep NVENC samples on the same path as the final export.
+fn cuda_main(accelerated: &mut Vec<String>, preset: &Preset, info: &MediaInfo) {
+    let (w, h, fps) = selected_output_params(preset, info);
+    let format = if preset.copy_source_params && matches!(info.pix_fmt.as_str(), "yuv420p10le" | "p010le") { "p010le" } else { "nv12" };
+    if let Some(pos) = accelerated.iter().position(|a| a == "-hwaccel") {
+        accelerated.splice(pos+2..pos+2, ["-hwaccel_output_format".into(), "cuda".into()]);
+    }
+    if let Some(pos) = accelerated.iter().position(|a| a == "-filter_complex") {
+        let graph = &accelerated[pos+1];
+        let mut parts = graph.split(';');
+        let _ = parts.next(); let _ = parts.next(); let _ = parts.next();
+        let rest = parts.collect::<Vec<_>>().join(";");
+        let fps_arg=rate_arg(fps);
+        let first = format!("[0:V:0]setpts=PTS-STARTPTS,scale_cuda={w}:{h}:format={format}:interp_algo=lanczos,setsar=1,fps={fps_arg},settb=AVTB[vout]");
+        accelerated[pos+1] = if rest.is_empty() { first } else { format!("{first};{rest}") };
+    }
+    if let Some(pos) = accelerated.iter().position(|a| a == "-pix_fmt:v:0") { accelerated.drain(pos..pos+2); }
+}
+
+/// Build a video-only, single-window encode. A loopback decoder feeds the
+/// compressed frames to SSIM without writing or reopening an intermediate MP4.
+pub(crate) fn loopback_args(exe: &Path, timeline: &Timeline, source: &Path,
+    p: &Preset, start: f64, dir: &Path, cancel: &AtomicBool) -> Result<(Vec<String>, usize)> {
+    let length = 3.0_f64.min(timeline.main.video_duration - start);
+    let sample = SizeSample { clip:"main", start, length, timeline_start:start };
+    let (mut args, _) = build_timeline_command(exe,source,p,&dir.join("unused.mp4"),
+        dir,timeline,Some(sample),Some(cancel))?;
+    let end = args.iter().position(|a| a == "-movflags").context("Missing MP4 options")?;
+    args.truncate(end);
+    let log = args.iter().position(|a| a == "-loglevel").context("Missing log level")?;
+    args[log + 1] = "info".into();
+    let mut reference = 0;
+    if p.codec.ends_with("_nvenc") && cuda_scale_eligible(&timeline.main) {
+        let i = args.iter().position(|a| a=="-i").context("Missing input")?;
+        args.splice(i..i, ["-hwaccel".into(), "cuda".into()]);
+        cuda_main(&mut args,p,&timeline.main);
+        // Keep the reference independent of NVDEC surfaces and CUDA filters.
+        let i = args.iter().position(|a| a=="-filter_complex").context("Missing video filters")?;
+        args.splice(i..i, ["-ss".into(), format!("{start:.9}"), "-t".into(), format!("{length:.9}"),
+            "-i".into(), source.to_string_lossy().into_owned()]);
+        reference = 1;
+    }
+    args.extend(["-f", "null", "-", "-dec", "0:0"].map(String::from));
+    Ok((args,reference))
+}
+
 fn run_encode_graph(
     ffmpeg: &Path, ffprobe: &Path, timeline: &Timeline, preset: &Preset,
     args: Vec<String>, total_duration: f64, output: &Path, cancel: &AtomicBool,
@@ -1088,21 +1134,7 @@ fn run_encode_graph(
     // Zero-copy path for ordinary, unrotated 4:2:0 video with no compositing.
     let info = &timeline.main;
     if allow_zero_copy && preset.fx==Default::default() && preset.cuts.is_empty() && (preset.track.is_none() || preset.subtitles.soft) && !timeline.has_extras() && preset.watermarks.is_empty() && cuda_scale_eligible(info) {
-        let (w, h, fps) = selected_output_params(preset, info);
-        let format = if preset.copy_source_params && matches!(info.pix_fmt.as_str(), "yuv420p10le" | "p010le") { "p010le" } else { "nv12" };
-        if let Some(pos) = accelerated.iter().position(|a| a == "-hwaccel") {
-            accelerated.splice(pos+2..pos+2, ["-hwaccel_output_format".into(), "cuda".into()]);
-        }
-        if let Some(pos) = accelerated.iter().position(|a| a == "-filter_complex") {
-            let graph = &accelerated[pos+1];
-            let mut parts = graph.split(';');
-            let _ = parts.next(); let _ = parts.next(); let _ = parts.next();
-            let rest = parts.collect::<Vec<_>>().join(";");
-            let fps_arg=rate_arg(fps);
-            let first = format!("[0:V:0]setpts=PTS-STARTPTS,scale_cuda={w}:{h}:format={format}:interp_algo=lanczos,setsar=1,fps={fps_arg},settb=AVTB[vout]");
-            accelerated[pos+1] = if rest.is_empty() { first } else { format!("{first};{rest}") };
-        }
-        if let Some(pos) = accelerated.iter().position(|a| a == "-pix_fmt:v:0") { accelerated.drain(pos..pos+2); }
+        cuda_main(&mut accelerated, preset, info);
     } else {
         // Each clip has a distinct graph prefix. Keep CPU-only compositing,
         // rotation, padding and audio untouched; download after CUDA scaling.
@@ -1170,11 +1202,41 @@ pub fn size_text(bytes: u64) -> String {
     else { crate::local_format!("{:.1} КБ","{:.1} KB", bytes as f64 / 1024.0) }
 }
 
+// A quick estimate is only for the Conversion display. Spread the first
+// samples over the full timeline, then fill gaps without repeating work.
+fn preview_windows(clip: &'static str, duration: f64, offset: f64) -> (Vec<SizeSample>, Vec<SizeSample>) {
+    let count = if duration > 1800. { 9 } else { 5 };
+    if duration <= 20. {
+        return (vec![SizeSample { clip, start:0., length:duration, timeline_start:offset }], vec![]);
+    }
+    let stride = duration / count as f64;
+    let mut first = Vec::new();
+    let mut extra = Vec::new();
+    for i in 0..count {
+        let start = (i as f64 + 0.5) * stride - 2.;
+        let window = SizeSample { clip, start, length:4., timeline_start:offset+start };
+        if i % 2 == 0 { first.push(window); } else { extra.push(window); }
+    }
+    (first, extra)
+}
+
+pub fn preview_size(
+    ffmpeg: &Path, ffprobe: &Path, source: &Path, preset: &Preset, cancel: &AtomicBool,
+) -> Result<SizeEstimate> {
+    estimate(ffmpeg,ffprobe,source,preset,cancel,true)
+}
+
 /// Estimate using real NVENC output instead of a fixed bits-per-pixel formula.
 /// Every segment is sampled separately, weighted by duration. Preview and its
 /// MP4 attached picture are encoded once and counted once, not extrapolated.
 pub fn estimate_output_size(
     ffmpeg: &Path, ffprobe: &Path, source: &Path, preset: &Preset, cancel: &AtomicBool,
+) -> Result<SizeEstimate> {
+    estimate(ffmpeg,ffprobe,source,preset,cancel,false)
+}
+
+fn estimate(
+    ffmpeg: &Path, ffprobe: &Path, source: &Path, preset: &Preset, cancel: &AtomicBool, quick: bool,
 ) -> Result<SizeEstimate> {
     if cancel.load(Ordering::Relaxed) { bail!(crate::settings::text("Оценка остановлена")); }
     let original_bytes = fs::metadata(source)?.len();
@@ -1195,23 +1257,38 @@ pub fn estimate_output_size(
     for (name, duration) in segments {
         let mut partial;
         let timeline=if name=="join"{join_n+=1;partial=timeline.clone();partial.joins.truncate(join_n);&partial}else{&timeline};
-        let windows = sample_windows(name, duration, offset, false);
+        let (windows, extra) = if quick {
+            preview_windows(name, duration, offset)
+        } else {
+            (sample_windows(name, duration, offset, false), Vec::new())
+        };
         let full = windows.len() == 1 && windows[0].length == duration;
-        let (bytes, seconds) = measure_segment(ffmpeg, ffprobe, source, preset, cancel, &timeline, temp.path(), windows, duration)?;
-        measured.push((name, duration, offset, bytes, seconds, full||name=="join"));
+        let (bytes, seconds, variable) = measure_segment(ffmpeg, ffprobe, source, preset, cancel, timeline, temp.path(), windows, duration)?;
+        measured.push((name, duration, offset, bytes, seconds, full, extra, variable, join_n));
         estimated += bytes;
         sampled += seconds;
         offset += duration;
     }
     // When the result is close to break-even, spend more time sampling
     // rather than deciding whether to skip from a small initial sample.
-    if original_bytes > 0 && (0.85..=1.15).contains(&(estimated / original_bytes as f64)) {
-        for (name, duration, offset, bytes, seconds, full) in measured {
-            if full { continue; }
-            let windows = sample_windows(name, duration, offset, true);
-            let (new_bytes, new_seconds) = measure_segment(ffmpeg, ffprobe, source, preset, cancel, &timeline, temp.path(), windows, duration)?;
-            estimated += new_bytes - bytes;
-            sampled += new_seconds - seconds;
+    let close = original_bytes > 0 && (0.85..=1.15).contains(&(estimated / original_bytes as f64));
+    for (name,duration,offset,bytes,seconds,full,extra,variable,join_n) in measured {
+        if full || !(close || (quick && variable)) { continue; }
+        let mut partial;
+        let segment = if name=="join" {
+            partial=timeline.clone();
+            partial.joins.truncate(join_n);
+            &partial
+        } else { &timeline };
+        let windows = if quick { extra } else { sample_windows(name,duration,offset,true) };
+        let (more, elapsed, _) = measure_segment(ffmpeg,ffprobe,source,preset,cancel,segment,temp.path(),windows,duration)?;
+        if quick {
+            // Both projections are scaled to the same segment duration.
+            estimated += (more - bytes) * elapsed / (seconds + elapsed);
+            sampled += elapsed;
+        } else {
+            estimated += more - bytes;
+            sampled += elapsed - seconds;
         }
     }
     if !estimated.is_finite() || estimated <= 0.0 || estimated > u64::MAX as f64 { bail!(crate::settings::text("Некорректная оценка размера")); }
@@ -1222,7 +1299,9 @@ pub fn estimate_output_size(
 fn measure_segment(
     ffmpeg: &Path, ffprobe: &Path, source: &Path, preset: &Preset, cancel: &AtomicBool,
     timeline: &Timeline, temp: &Path, windows: Vec<SizeSample>, duration: f64,
-) -> Result<(f64, f64)> {
+) -> Result<(f64, f64, bool)> {
+    let mut lowest = f64::INFINITY;
+    let mut highest = 0.0_f64;
     let full = windows.len() == 1 && windows[0].start == 0.0 && windows[0].length == duration;
     let mut bytes = 0u64;
     let mut seconds = 0.0;
@@ -1234,11 +1313,15 @@ fn measure_segment(
             .with_context(|| crate::local_format!("Не удалось выполнить пробное кодирование ({})","{nwb_part0}{})",[nwb_part0="Sample encode failed ("], window.clip))?;
         let actual = probe_media_interruptible(&sample_path, ffprobe, Some(cancel))?;
         if actual.duration <= 0.0 { bail!(crate::settings::text("Проба не содержит видео")); }
-        bytes = bytes.saturating_add(fs::metadata(&sample_path)?.len());
+        let n = fs::metadata(&sample_path)?.len();
+        let rate = n as f64 / actual.duration;
+        lowest = lowest.min(rate);
+        highest = highest.max(rate);
+        bytes = bytes.saturating_add(n);
         seconds += actual.duration;
         fs::remove_file(sample_path)?;
     }
-    Ok((if full { bytes as f64 } else { bytes as f64 / seconds * duration }, seconds))
+    Ok((if full { bytes as f64 } else { bytes as f64 / seconds * duration }, seconds, highest > lowest * 2.))
 }
 
 fn run_encode_attempt(ffmpeg: &Path, args: &[String], total_duration: f64, output: &Path,
@@ -1559,6 +1642,22 @@ mod geometry_tests {
         assert_eq!(stream_rotation(&legacy), (90.0, true));
         let legacy = MediaInfo { rotation: 90.0, legacy_rotation: true, ..Default::default() };
         assert_eq!(legacy.legacy_rotation_filter(), "transpose=cclock,");
+    }
+
+    #[test]
+    fn preview_windows_never_repeat_work() {
+        for (duration, count, extra) in [(0.25,1,0),(20.,1,0),(21.,3,2),(481.,3,2),(3000.,5,4)] {
+            let (mut first, rest) = preview_windows("main",duration,2.);
+            assert_eq!((first.len(),rest.len()),(count,extra));
+            first.extend(rest);
+            first.sort_by(|a,b| a.start.total_cmp(&b.start));
+            let mut end = 0.;
+            for w in first {
+                assert!(w.start >= end && w.timeline_start==w.start+2.);
+                end = w.start + w.length;
+                assert!(end<=duration);
+            }
+        }
     }
 
     #[test]

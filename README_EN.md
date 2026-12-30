@@ -1,6 +1,12 @@
-# NWB Video Manager 11.5.0 — User guide
+# NWB Video Manager 12.0.0 — User guide
 
-## New in 11.5.0
+## New in 12.0.0
+
+- **Quality**, **Optimal** and **Economy** share completed SSIM measurements. Supported FFmpeg builds encode and compare a video sample in one process. If loopback decoding is unavailable, the app automatically uses MP4 samples. The thresholds and 10% CQ reduction are unchanged.
+- Conversion now estimates size from short samples spread across the timeline. It takes extra samples for variable content or when the output may be close to the original size. The quick estimate can be less accurate. Select **Detailed size estimate** for the longer analysis. Target-size mode and batch savings checks still use detailed sampling.
+- Recent estimates are reused within the session. **Recalculate** requests fresh measurements. Changing the preset while a size estimate runs no longer waits for FFmpeg to exit on the UI thread.
+
+## Queue and playback
 
 - After an interrupted run, **Resume queue** skips completed jobs and restarts the unfinished file from the beginning with its saved settings. **Review queue** lets you inspect the list first. A partial MP4 is never used as a finished export.
 - Closing the window during processing asks whether to keep working or stop and save the queue. **Clear all** removes all queued rows after confirmation, including filtered rows. Files and history stay intact.
@@ -130,7 +136,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.5.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v12.0.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

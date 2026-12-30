@@ -147,6 +147,8 @@ pub struct NwbVideoApp {
     estimate_cache: HashMap<PathBuf, MediaInfo>,
     estimate_request: Option<EstimateRequest>,
     estimate_pending: Option<(String, std::time::Instant)>,
+    detailed_size: bool,
+    recent_sizes: std::collections::VecDeque<(String, media::SizeEstimate)>,
     estimate_result: Option<(String, Result<media::SizeEstimate, String>)>,
 }
 
@@ -194,6 +196,8 @@ impl NwbVideoApp {
             estimate_cache: HashMap::new(),
             estimate_request: None,
             estimate_pending: None,
+            detailed_size: false,
+            recent_sizes: Default::default(),
             estimate_result: None,
         };
         app.load_presets();
@@ -684,15 +688,29 @@ impl NwbVideoApp {
         preset.delete_source_after = false;
         preset.mass_compression = false;
         preset.extra.clear();
-        let mut key = serde_json::to_string(&preset).ok()?;
+        // CQ already embodies the profile and is the value the encoder sees.
+        preset.quality_mode = 1;
+        preset.auto_cq = false;
+        if preset.preview_enabled && let Some(&index) = self.frames.get(source) {
+            preset.preview_frame_index = index;
+        }
+        let mut key = format!("{}|{}",self.detailed_size,serde_json::to_string(&preset).ok()?);
         fn append_file(key: &mut String, path: &Path) {
             key.push_str(&format!("|{:?}", path));
             if let Ok(meta) = fs::metadata(path) {
                 key.push_str(&format!("|{}|{:?}", meta.len(), meta.modified().ok()));
             }
         }
-        append_file(&mut key, source);key.push_str(&format!("{:?}",self.audio.get(source).and_then(|a|a.snapshot())));
-        if let Some(editor)=self.edits.get(source){key.push_str(&format!("|{:?}{:?}",editor.cuts,editor.studio.fx));}
+        append_file(&mut key, source);
+        let audio = self.audio.get(source).and_then(|a|a.snapshot());
+        key.push_str(&format!("{audio:?}"));
+        for path in audio.iter().flatten().filter_map(|row|row.file.as_ref()) {
+            append_file(&mut key,path);
+        }
+        if let Some(editor) = self.edits.get(source) {
+            key.push_str(&format!("|{:?}{:?}",editor.cuts,editor.studio.fx));
+            for path in &editor.studio.fx.join { append_file(&mut key,path); }
+        }
         if let Some(track)=self.tracks.get(source) {
             use std::hash::{Hash,Hasher};
             let mut h=std::collections::hash_map::DefaultHasher::new();
@@ -708,7 +726,7 @@ impl NwbVideoApp {
     fn poll_estimate(&mut self) {
         let active = !self.preset.copy_video && self.tab == MainTab::Convert && (!self.auto.open || self.preset.auto_cq) && self.ready() && self.preview_picker.is_none();
         if !active && self.estimate_request.is_none(){self.estimate_pending=None;return;}
-        if active && self.estimate_checked.is_some_and(|t|t.elapsed().as_millis()<180){return;}
+        if active && self.estimate_checked.is_some_and(|t|t.elapsed().as_millis()<90){return;}
         self.estimate_checked=active.then(std::time::Instant::now);
         let key=if active{self.estimate_key()}else{None};
         if self.estimate_result.as_ref().is_some_and(|(k,_)|Some(k)!=key.as_ref()){self.estimate_result=None;}
@@ -726,17 +744,26 @@ impl NwbVideoApp {
             if let Some(request) = self.estimate_request.take() {
                 let _ = request.join.join();
                 if !request.cancel.load(Ordering::Relaxed) && key.as_ref() == Some(&request.key) {
+                    if let Ok(value) = &result {
+                        if self.recent_sizes.len() >= 32 { self.recent_sizes.pop_front(); }
+                        self.recent_sizes.push_back((request.key.clone(), value.clone()));
+                    }
                     self.estimate_result = Some((request.key, result));
                 }
             }
         }
         let Some(key) = key.filter(|_| active) else { self.estimate_pending = None; return; };
         if self.estimate_result.as_ref().is_some_and(|(k, _)| k == &key) { return; }
+        if let Some((_,value)) = self.recent_sizes.iter().rev().find(|(k,_)| k==&key) {
+            self.estimate_result = Some((key,Ok(value.clone())));
+            self.estimate_pending = None;
+            return;
+        }
         if self.estimate_pending.as_ref().is_none_or(|(k, _)| k != &key) {
             self.estimate_pending = Some((key.clone(), std::time::Instant::now()));
         }
         if self.estimate_request.is_some()
-            || self.estimate_pending.as_ref().is_some_and(|(_, since)| since.elapsed() < std::time::Duration::from_millis(900)) { return; }
+            || self.estimate_pending.as_ref().is_some_and(|(_, since)| since.elapsed() < std::time::Duration::from_millis(250)) { return; }
         let ffmpeg = media::engine(&self.preset);
         let ffprobe = find_ffprobe(ffmpeg.as_deref());
         let (Some(ffmpeg), Some(ffprobe)) = (ffmpeg, ffprobe) else {
@@ -753,8 +780,9 @@ impl NwbVideoApp {
         let cancel = Arc::new(AtomicBool::new(false));
         let thread_cancel = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
+        let calculate = if self.detailed_size {media::estimate_output_size} else {media::preview_size};
         let join = thread::spawn(move || {
-            let result = media::estimate_output_size(&ffmpeg, &ffprobe, &source, &preset, &thread_cancel)
+            let result = calculate(&ffmpeg, &ffprobe, &source, &preset, &thread_cancel)
                 .map_err(|e| format!("{e:#}"));
             let _ = tx.send(result);
         });
@@ -834,20 +862,28 @@ impl NwbVideoApp {
 
     fn quality_panel(&mut self,ui:&mut egui::Ui){
         let Some(path)=self.input_paths.get(self.active).cloned() else{return};
+        if !self.preset.auto_cq && !self.auto.open { return; }
         let sig=crate::quality::signature(&path,&self.preset);
         if self.preset.auto_cq && self.auto.attempted!=sig {
             self.auto.close();
             if let Some(&cq)=self.auto.matched.get(&sig){
                 self.preset.cq=cq;
+                self.invalidate_estimate();
                 self.auto.attempted=sig;
                 return;
             }
             if !self.ready() || self.preview_picker.is_some(){return;}
-            self.stop_estimate_and_wait();
+            // Let poll_estimate reap the cancelled child without blocking the UI.
+            self.invalidate_estimate();
+            if self.estimate_request.is_some() { return; }
             self.auto.attempted=sig.clone();
             self.auto.quick(self.preset.quality_mode);
         }
         if !self.auto.open{return;}
+        if self.preset.auto_cq && !self.auto.busy() && self.auto.matched.contains_key(&sig) {
+            if !self.auto.status.is_empty() { ui.label(&self.auto.status); }
+            return;
+        }
         let mut p=self.preset.clone();
         self.attach_tracks(&path,&mut p);
         p.audio_plan=self.audio.get(&path).and_then(|a|a.snapshot());
@@ -985,10 +1021,16 @@ impl NwbVideoApp {
                         if self.preset.cq!=before {self.preset.auto_cq=false;self.auto.close();}
                         ui.horizontal_wrapped(|ui|{
                             if ui.add_enabled(!self.input_paths.is_empty(), egui::Button::new(crate::settings::text("Пересчитать"))).clicked() {
+                                self.recent_sizes.clear();
                                 if self.preset.auto_cq && let Some(path)=self.input_paths.get(self.active){
+                                    crate::quality::reset_scores();
                                     self.auto.matched.remove(&crate::quality::signature(path,&self.preset));
                                     self.auto.close();
                                 }
+                                self.invalidate_estimate();
+                            }
+                            if ui.checkbox(&mut self.detailed_size, crate::settings::pick(
+                                "Подробная оценка размера","Detailed size estimate")).changed() {
                                 self.invalidate_estimate();
                             }
                         });
@@ -2144,4 +2186,25 @@ fn optimal_is_per_source_and_encoder(){
     assert_eq!(app.queue[0].preset.cq,29);
     assert!(!app.queue[0].preset.auto_cq);
     assert!(app.queue[1].preset.auto_cq && app.queue[2].preset.auto_cq);
+}
+
+#[test]
+fn size_cache_identifies_the_actual_export() {
+    let mut app=NwbVideoApp::new(&eframe::CreationContext::_new_kittest(egui::Context::default()));
+    let dir = tempfile::tempdir().unwrap();
+    let source=dir.path().join("video.mp4");
+    std::fs::write(&source,b"test").unwrap();
+    app.input_paths.push(source.clone());
+    let key=app.estimate_key().unwrap();
+    app.preset.quality_mode=2;
+    app.preset.auto_cq=false;
+    assert_eq!(app.estimate_key().unwrap(),key);
+    app.detailed_size=true;
+    assert_ne!(app.estimate_key().unwrap(),key);
+    app.detailed_size=false;
+    app.preset.cq+=1;
+    assert_ne!(app.estimate_key().unwrap(),key);
+    app.preset.cq-=1;
+    std::fs::write(&source,b"changed").unwrap();
+    assert_ne!(app.estimate_key().unwrap(),key);
 }
