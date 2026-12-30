@@ -221,8 +221,10 @@ pub struct Prepared {
     mul: u32,
     anime: bool,
     pub factor: u32,
-    pub end_adjust: f64,
-    pub last_gap: f64,
+    end_adjust: f64,
+    last_gap: f64,
+    select_rate: Option<String>,
+    codec: String,
 }
 pub fn limit(p: &mut Preset, (side, rate): (u32, f64)) -> bool {
     if p.copy_video {
@@ -314,12 +316,51 @@ pub fn prepare(
             "AI enhancement requires 8-bit SDR."
         )
     );
-    let last_gap = (mul-1) as f64 / (m.fps * mul as f64);
-    Ok(Some(Prepared{
-        source:source.to_owned(),mul,factor,anime:p.anime,
-        end_adjust:m.video_duration-last_gap-0.4/(m.fps*mul as f64),
-        last_gap,
-    }))
+    Ok(Some(Prepared::new(source, p, m, factor, mul)))
+}
+
+impl Prepared {
+    fn new(source: &Path, p: &Preset, m: &MediaInfo, factor: u32, mul: u32) -> Self {
+        let intermediate = m.fps * mul as f64;
+        let last_gap = (mul - 1) as f64 / intermediate;
+        let (_, _, fps) = media::selected_output_params(p, m);
+        // RIFE emits an integer multiple. Keep the final cadence before the
+        // spatial model, but never move frame selection across a trim or retime.
+        let select_rate = (factor > 1
+            && mul > 1
+            && fps + 0.0001 < intermediate
+            && p.cuts.is_empty()
+            && p.fx.speed == 1.)
+            .then(|| media::rate_arg(fps));
+        Self {
+            source: source.to_owned(),
+            mul,
+            factor,
+            anime: p.anime,
+            end_adjust: m.video_duration - last_gap - 0.4 / intermediate,
+            last_gap,
+            select_rate,
+            codec: p.codec.clone(),
+        }
+    }
+
+    // RIFE emits (frames-1)*multiplier+1 frames. Extend only the last
+    // frame's display time, exactly once, in the graph doing frame selection.
+    fn extend_tail(&self, origin: f64) -> String {
+        format!(
+            "setpts=PTS+gte(T\\,{:.9})*{:.9}/TB,",
+            self.end_adjust - origin,
+            self.last_gap
+        )
+    }
+
+    pub fn final_timing(&self, origin: f64, reaches_end: bool) -> String {
+        if self.select_rate.is_none() && self.last_gap > 0. && reaches_end {
+            self.extend_tail(origin)
+        } else {
+            String::new()
+        }
+    }
 }
 
 // Each OS pipe applies backpressure. Keep child handles until the final encoder
@@ -353,6 +394,7 @@ impl Pipeline {
     }
     fn spawn(&mut self,name:&'static str,mut cmd:Command)->Result<Stdio>{
         let mut child=cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context(name)?;
+        crate::performance::child(&child);
         self.1.push(drain(child.stderr.take().unwrap()));
         let stream=child.stdout.take().unwrap();
         self.0.push((name,child));
@@ -370,7 +412,7 @@ impl Pipeline {
                     ensure!(status.success(),"Video2X {name}: {status}");
                     break;
                 }
-                if cfg!(windows) && *name!="FFmpeg input" && std::time::Instant::now()>=deadline{
+                if cfg!(windows) && !name.starts_with("FFmpeg") && std::time::Instant::now()>=deadline{
                     child.kill()?;
                     child.wait()?;
                     break;
@@ -381,16 +423,83 @@ impl Pipeline {
         Ok(())
     }
 }
+// All intermediate video stays in bounded OS pipes. YUV420P at 4K takes
+// ~12 MiB per frame. Avoid per-frame FFV1 work and frame-thread backlogs.
+fn raw_pipe(cmd: &mut Command) {
+    cmd.args([
+        "-map",
+        "0:V:0",
+        "-map_metadata",
+        "-1",
+        "-map_chapters",
+        "-1",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:v",
+        "rawvideo",
+        "-threads:v",
+        "1",
+        "-fps_mode",
+        "passthrough",
+        "-f",
+        "matroska",
+        "pipe:1",
+    ]);
+}
+
+fn discrete_device(list: &str, codec: &str) -> Option<u32> {
+    let mut current = None;
+    let mut first = None;
+    for line in list.lines().map(str::trim) {
+        if let Some((id, name)) = line.split_once(". ") {
+            if let Ok(index) = id.parse::<u32>() {
+                current = Some((index, name.to_ascii_lowercase()));
+                continue;
+            }
+        }
+        if let Some(kind) = line.strip_prefix("Type:") {
+            if let Some((index, name)) = current.take() {
+                if !kind.trim().to_ascii_lowercase().starts_with("discrete") {
+                    continue;
+                }
+                first.get_or_insert(index);
+                if (codec.ends_with("_nvenc") && name.contains("nvidia"))
+                    || (codec.ends_with("_amf") && name.contains("amd"))
+                    || (codec.ends_with("_qsv") && name.contains("intel"))
+                {
+                    return Some(index);
+                }
+            }
+        }
+    }
+    first
+}
+
+fn preferred_device(exe: &Path, base: &Path, codec: &str, cancel: &AtomicBool) -> Option<u32> {
+    // Use Video2X's own enumeration. Vulkan indices need not match CUDA.
+    let output = media::output_interruptible(
+        hidden_command(exe).current_dir(base).arg("--list-devices"),
+        Some(cancel),
+    )
+    .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    discrete_device(&String::from_utf8_lossy(&output.stdout), codec)
+        .or_else(|| discrete_device(&String::from_utf8_lossy(&output.stderr), codec))
+}
+
 impl Prepared{
-pub fn stream(&self,ffmpeg:&Path,_cancel:&AtomicBool)->Result<(Pipeline,Stdio)>{
+pub fn stream(&self,ffmpeg:&Path,cancel:&AtomicBool)->Result<(Pipeline,Stdio)>{
     let (exe,base)=paths(&dir()?);
     let mut group=Pipeline::default();
+    let device=preferred_device(&exe,&base,&self.codec,cancel);
+    ensure!(!cancel.load(std::sync::atomic::Ordering::Relaxed), "Cancelled");
     // Decode B-frames in FFmpeg so Video2X always gets intra-only pictures.
     let mut cmd=hidden_command(ffmpeg);
     cmd.stdin(Stdio::null()).args(["-nostdin","-v","error","-xerror","-noautorotate","-i"])
-       .arg(&self.source).args(["-map","0:V:0","-map_metadata","-1","-map_chapters","-1",
-       "-pix_fmt","yuv420p","-c:v","rawvideo","-threads:v","1","-fps_mode","passthrough",
-       "-f","matroska","pipe:1"]);
+       .arg(&self.source);
+    raw_pipe(&mut cmd);
     let mut input=group.spawn("FFmpeg input",cmd)?;
     let (mul,factor)=(self.mul,self.factor);
     for (stage, n) in [
@@ -421,12 +530,15 @@ pub fn stream(&self,ffmpeg:&Path,_cancel:&AtomicBool)->Result<(Pipeline,Stdio)>{
             .args([
                 "--no-copy-streams",
                 "-c",
-                "ffv1",
+                "rawvideo",
+                "--thread-count",
+                "1",
                 "--pix-fmt",
                 "yuv420p",
                 "-p",
                 stage,
             ]);
+        if let Some(id) = device { cmd.arg("-d").arg(id.to_string()); }
         match stage {
             "rife" => {
                 cmd.args(["--rife-model", "rife-v4.6", "-t", "25", "-m"])
@@ -447,17 +559,87 @@ pub fn stream(&self,ffmpeg:&Path,_cancel:&AtomicBool)->Result<(Pipeline,Stdio)>{
         {
             #[cfg(test)] eprintln!("starting {stage}");
             let mut child=cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context(stage)?;
+            crate::performance::child(&child);
             group.1.push(drain(child.stdout.take().unwrap()));
             group.1.push(drain(child.stderr.take().unwrap()));
             group.0.push((stage,child));
-            input=match channel.connect(&mut group.0.last_mut().unwrap().1,_cancel){
+            input=match channel.connect(&mut group.0.last_mut().unwrap().1,cancel){
                 Ok(stream)=>{#[cfg(test)] eprintln!("connected {stage}");stream},
                 Err(e)=>anyhow::bail!("Video2X {stage}: {e}\n{}",group.diagnostics())
             };
         }
+        if stage == "rife" {
+            if let Some(rate) = &self.select_rate {
+                let mut filter = hidden_command(ffmpeg);
+                filter.stdin(input).args(["-nostdin", "-v", "error", "-xerror",
+                    "-f", "matroska", "-i", "pipe:0", "-vf"])
+                    .arg(format!("setpts=PTS-STARTPTS,{}fps={rate}", self.extend_tail(0.)));
+                raw_pipe(&mut filter);
+                input = group.spawn("FFmpeg frame selection", filter)?;
+            }
+        }
     }
     Ok((group,input))
 }
+}
+
+#[test]
+fn choose_discrete_vulkan_index() {
+    let devices = "0. Intel UHD Graphics\r\n\tType: Integrated GPU\r\n\
+        1. AMD Radeon RX 6600\n\tType: Discrete GPU\n\tDevice ID: 1234\n\
+        2. NVIDIA GeForce RTX 4070 SUPER\n\tType: Discrete GPU\n";
+    assert_eq!(discrete_device(devices, "hevc_nvenc"), Some(2));
+    assert_eq!(discrete_device(devices, "av1_amf"), Some(1));
+    assert_eq!(discrete_device(devices, "libx264"), Some(1));
+    assert_eq!(discrete_device("0. llvmpipe\n Type: CPU", "libx264"), None);
+    assert_eq!(discrete_device("unknown", "hevc_nvenc"), None);
+}
+
+#[test]
+fn select_frames_before_4k() {
+    let mut m = MediaInfo {
+        width: 1920,
+        height: 1080,
+        fps: 24.,
+        video_duration: 10.,
+        ..Default::default()
+    };
+    let mut p = Preset {
+        resolution_mode: "2160p".into(),
+        fps_mode: "60".into(),
+        fps: 60.,
+        ..Default::default()
+    };
+    let program = |p: &Preset, m: &MediaInfo| {
+        let (factor, mul) = plan(p, m);
+        Prepared::new(Path::new("source.mp4"), p, m, factor, mul)
+    };
+    let full = program(&p, &m);
+    assert_eq!((full.factor, full.mul), (2, 3));
+    assert_eq!(full.select_rate.as_deref(), Some("60"));
+    assert!(full.final_timing(0., true).is_empty());
+    assert!(full.extend_tail(0.).contains("0.027777778"));
+    m.fps = 24000. / 1001.;
+    assert_eq!(program(&p, &m).select_rate.as_deref(), Some("60"));
+    p.cuts.push((0., 1.));
+    let cut = program(&p, &m);
+    assert!(cut.select_rate.is_none());
+    assert!(cut.final_timing(0., false).is_empty());
+    assert!(!cut.final_timing(1., true).is_empty());
+    p.cuts.clear();
+    p.fx.speed = 2.;
+    assert!(program(&p, &m).select_rate.is_none());
+    p.fx.speed = 1.;
+    p.resolution_mode = "source".into();
+    assert!(program(&p, &m).select_rate.is_none());
+    p.resolution_mode = "2160p".into();
+    m.fps = 30.;
+    assert!(program(&p, &m).select_rate.is_none());
+    p.fps = 30.;
+    m.fps = 30000. / 1001.;
+    let nominal = program(&p, &m);
+    assert_eq!(nominal.mul, 1);
+    assert!(nominal.select_rate.is_none());
 }
 
 #[test]
@@ -476,7 +658,7 @@ fn enhance_export() -> Result<()> {
                 "-f",
                 "lavfi",
                 "-i",
-                "testsrc2=size=96x64:rate=5:duration=1",
+                "testsrc2=size=96x64:rate=4:duration=1",
                 "-f",
                 "lavfi",
                 "-i",
@@ -492,7 +674,7 @@ fn enhance_export() -> Result<()> {
             .status()?
             .success()
     );
-    for (i, anime, fps) in [(0, false, 10.), (1, true, 5.)] {
+    for (i, anime, fps) in [(0, false, 8.), (1, true, 4.), (2, false, 10.)] {
         let p = Preset {
             codec: codec.into(),
             improve: true,
@@ -530,6 +712,12 @@ fn enhance_export() -> Result<()> {
         assert_eq!(info.audio_streams.len(), 1);
         assert!((info.video_duration - 1.).abs() < 0.01, "{info:?}");
         assert!((info.fps - fps).abs() < 0.01);
+        let count = hidden_command(&probe)
+            .args(["-v", "error", "-select_streams", "v:0", "-count_frames",
+                "-show_entries", "stream=nb_read_frames", "-of", "csv=p=0"])
+            .arg(&output).output()?;
+        ensure!(count.status.success());
+        assert_eq!(String::from_utf8_lossy(&count.stdout).trim(), fps.to_string());
     }
     Ok(())
 }

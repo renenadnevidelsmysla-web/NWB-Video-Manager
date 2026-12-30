@@ -350,7 +350,7 @@ pub fn effective_fps(source:f64,target:f64)->f64{
     let nominal=|v:f64| (v-30.).abs()<1e-8 || (v-29.97).abs()<=0.0001;
     if nominal(source) && nominal(target){source}else{target}
 }
-fn rate_arg(f:f64)->String{
+pub(crate) fn rate_arg(f:f64)->String{
     if (f-30000./1001.).abs()<1e-8 {"30000/1001".into()}
     else if (f-29.97).abs()<1e-8 {"2997/100".into()}
     else {((f*1_000_000.).round()/1_000_000.).to_string()}
@@ -737,11 +737,8 @@ fn build_timeline_command(
                 let mut fx=preset.fx.clone();
                 fx.crop=fx.crop.map(|n|n.saturating_mul(ai.factor));
                 rotation_filter=geometry.legacy_rotation_filter()+&fx.filters(&geometry);
-                // RIFE emits (frames-1)*multiplier+1 frames. Extend only
-                // the last frame's display time, without stretching motion.
-                if ai.last_gap>0. && clip.origin+clip.info.duration*preset.fx.speed>=main_info.video_duration-0.001 {
-                    rotation_filter.push_str(&format!("setpts=PTS+gte(T\\,{:.9})*{:.9}/TB,",ai.end_adjust-clip.origin,ai.last_gap));
-                }
+                let reaches_end = clip.origin + clip.info.duration * preset.fx.speed >= main_info.video_duration - 0.001;
+                rotation_filter.push_str(&ai.final_timing(clip.origin, reaches_end));
             }else{rotation_filter.push_str(&preset.fx.filters(main_info));}
         }
         let mut subs=String::new();
