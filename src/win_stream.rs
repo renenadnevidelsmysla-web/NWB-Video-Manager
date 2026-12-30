@@ -1,7 +1,7 @@
 // The Windows Video2X package rejects a suffix on a pipe descriptor.
-// A local named pipe can carry the .mkv suffix required for muxer selection.
+// A local named pipe can carry the format suffix required for muxer selection.
 use std::{ffi::c_void,fs::File,io,os::windows::io::{AsRawHandle,FromRawHandle},
-    process::{Child,Stdio},ptr,sync::atomic::{AtomicBool,Ordering},time::Duration};
+    process::Child,ptr,sync::atomic::{AtomicBool,Ordering},time::Duration};
 
 #[link(name="kernel32")]
 unsafe extern "system" {
@@ -13,18 +13,22 @@ unsafe extern "system" {
 
 pub struct Channel {pub path:String, reader:File}
 impl Channel {
-    pub fn new()->io::Result<Self>{
-        let path=format!(r"\\.\pipe\nwb-{}.mkv",uuid::Uuid::new_v4());
+    pub fn new(extension:&str)->io::Result<Self>{
+        let path=format!(r"\\.\pipe\nwb-{}.{extension}",uuid::Uuid::new_v4());
         let name:Vec<u16>=path.encode_utf16().chain([0]).collect();
         // Duplex for write-attribute access for SetNamedPipeHandleState, first instance only, byte mode, nonblocking, reject remote clients.
         let handle=unsafe{CreateNamedPipeW(name.as_ptr(),3|0x80000,1|8,1,0,262144,0,ptr::null_mut())};
         if handle as isize == -1{return Err(io::Error::last_os_error());}
         Ok(Self{path,reader:unsafe{File::from_raw_handle(handle)}})
     }
-    pub fn connect(self,child:&mut Child,cancel:&AtomicBool)->anyhow::Result<Stdio>{
+    pub fn connect(self,child:&mut Child,cancel:&AtomicBool)->anyhow::Result<File>{
         let handle=self.reader.as_raw_handle();
+        let start=std::time::Instant::now();
         loop {
             anyhow::ensure!(!cancel.load(Ordering::Relaxed),"Cancelled");
+            if self.path.ends_with(".y4m") && start.elapsed() >= Duration::from_secs(90) {
+                anyhow::bail!("Video2X parallel startup timed out");
+            }
             if unsafe{ConnectNamedPipe(handle,ptr::null_mut())} != 0 {break}
             let e=io::Error::last_os_error();
             match e.raw_os_error(){
@@ -44,6 +48,6 @@ impl Channel {
         if unsafe{SetNamedPipeHandleState(handle,&0,ptr::null_mut(),ptr::null_mut())}==0{
             anyhow::bail!("SetNamedPipeHandleState: {}",io::Error::last_os_error());
         }
-        Ok(self.reader.into())
+        Ok(self.reader)
     }
 }

@@ -42,6 +42,7 @@ impl Default for Watermark {
 #[serde(default)]
 pub struct Preset {
     pub anime:bool,
+    pub upscale_streams:u8,
     pub improve:bool,
     #[serde(default="optimal_mode")] pub quality_mode:usize,
     pub auto_cq:bool,
@@ -95,7 +96,7 @@ impl Default for Preset {
     fn default() -> Self {
         Self {
             name: "Стандарт".into(),
-            anime:false,improve:false,quality_mode:1,auto_cq:false,extra_tracks:vec![],copy_video:false,smart:false, audio_plan:None,fx: Default::default(),cuts: vec![],
+            upscale_streams:0,anime:false,improve:false,quality_mode:1,auto_cq:false,extra_tracks:vec![],copy_video:false,smart:false, audio_plan:None,fx: Default::default(),cuts: vec![],
             subtitles: Default::default(), track: None,
             codec: "hevc_nvenc".into(),
             cq: 23,
@@ -161,6 +162,7 @@ impl Preset {
         self.outro_min_duration_minutes = if self.outro_min_duration_minutes.is_finite() {
             self.outro_min_duration_minutes.clamp(0.0, 100_000.0)
         } else { 8.0 };
+        if self.upscale_streams > 2 { self.upscale_streams = 0; }
         self.cq = self.cq.clamp(1,51);
         self.width = self.width.clamp(2, 16384);
         self.height = self.height.clamp(2, 16384);

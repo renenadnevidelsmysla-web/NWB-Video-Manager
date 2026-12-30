@@ -1,4 +1,5 @@
 // Run the independently installed upstream CLI. Keep models and runtime together.
+mod parallel;
 use crate::{
     media::{self, MediaInfo, hidden_command},
     models::Preset,
@@ -225,6 +226,7 @@ pub struct Prepared {
     last_gap: f64,
     select_rate: Option<String>,
     codec: String,
+    dual: Option<parallel::Layout>,
 }
 pub fn limit(p: &mut Preset, (side, rate): (u32, f64)) -> bool {
     if p.copy_video {
@@ -339,6 +341,10 @@ impl Prepared {
             anime: p.anime,
             end_adjust: m.video_duration - last_gap - 0.4 / intermediate,
             last_gap,
+            dual: (p.upscale_streams == 2 && parallel::Layout::eligible(m, factor)).then(|| parallel::Layout {
+                w: m.width, h: m.height, scale: factor,
+                rate: select_rate.clone().unwrap_or_else(|| media::rate_arg(intermediate)),
+            }),
             select_rate,
             codec: p.codec.clone(),
         }
@@ -366,53 +372,88 @@ impl Prepared {
 // Each OS pipe applies backpressure. Keep child handles until the final encoder
 // succeeds, and reap every stage on cancellation, broken pipes or spawn errors.
 #[derive(Default)]
-pub struct Pipeline(Vec<(&'static str,Child)>, Vec<std::thread::JoinHandle<String>>);
+pub struct Pipeline(
+    Vec<(&'static str, Child)>,
+    Vec<std::thread::JoinHandle<String>>,
+    Vec<std::thread::JoinHandle<Result<()>>>,
+);
 
-fn drain(mut pipe:impl std::io::Read+Send+'static)->std::thread::JoinHandle<String>{
-    std::thread::spawn(move||{
-        let mut tail=Vec::new();
-        let mut buf=[0;4096];
-        while let Ok(n)=pipe.read(&mut buf){
-            if n==0{break;}
-            #[cfg(test)] eprint!("{}",String::from_utf8_lossy(&buf[..n]));
+fn drain(mut pipe: impl std::io::Read + Send + 'static) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut tail = Vec::new();
+        let mut buf = [0; 4096];
+        while let Ok(n) = pipe.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            #[cfg(test)]
+            eprint!("{}", String::from_utf8_lossy(&buf[..n]));
             tail.extend_from_slice(&buf[..n]);
-            if tail.len()>8192{tail.drain(..tail.len()-8192);}
+            if tail.len() > 8192 {
+                tail.drain(..tail.len() - 8192);
+            }
         }
         String::from_utf8_lossy(&tail).into_owned()
     })
 }
 impl Drop for Pipeline {
-    fn drop(&mut self){
-        for (_,child) in self.0.iter_mut().rev(){let _=child.kill();}
-        for (_,child) in &mut self.0{let _=child.wait();}
+    fn drop(&mut self) {
+        for (_, child) in self.0.iter_mut().rev() {
+            let _ = child.kill();
+        }
+        for (_, child) in &mut self.0 {
+            let _ = child.wait();
+        }
+        for task in self.2.drain(..) {
+            let _ = task.join();
+        }
     }
 }
 impl Pipeline {
-    pub fn diagnostics(&mut self)->String{
-        for (_,child) in &mut self.0{let _=child.kill();let _=child.wait();}
-        self.1.drain(..).filter_map(|h|h.join().ok()).filter(|s|!s.trim().is_empty()).collect::<Vec<_>>().join("\n")
+    pub fn diagnostics(&mut self) -> String {
+        for (_, child) in &mut self.0 {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        let mut errors: Vec<_> = self
+            .2
+            .drain(..)
+            .filter_map(|task| task.join().ok()?.err())
+            .map(|e| format!("{e:#}"))
+            .collect();
+        errors.extend(
+            self.1
+                .drain(..)
+                .filter_map(|h| h.join().ok())
+                .filter(|s| !s.trim().is_empty()),
+        );
+        errors.join("\n")
     }
-    fn spawn(&mut self,name:&'static str,mut cmd:Command)->Result<Stdio>{
-        let mut child=cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context(name)?;
+    fn spawn(&mut self, name: &'static str, mut cmd: Command) -> Result<std::process::ChildStdout> {
+        let mut child = cmd
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .context(name)?;
         crate::performance::child(&child);
         self.1.push(drain(child.stderr.take().unwrap()));
-        let stream=child.stdout.take().unwrap();
-        self.0.push((name,child));
-        Ok(stream.into())
+        let stream = child.stdout.take().unwrap();
+        self.0.push((name, child));
+        Ok(stream)
     }
-    pub fn finish(&mut self,cancel:&AtomicBool)->Result<()>{
+    pub fn finish(&mut self, cancel: &AtomicBool) -> Result<()> {
         // The final FFmpeg process has already drained the stream and exited
         // successfully. Some headless Windows CLI builds leave their console
         // thread running after closing the muxer. Bound only this teardown.
-        let deadline=std::time::Instant::now()+std::time::Duration::from_secs(3);
-        for (name,child) in self.0.iter_mut().rev(){
-            loop{
-                ensure!(!cancel.load(std::sync::atomic::Ordering::Relaxed),"Cancelled");
-                if let Some(status)=child.try_wait()? {
-                    ensure!(status.success(),"Video2X {name}: {status}");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        for (name, child) in self.0.iter_mut().rev() {
+            loop {
+                ensure!(!cancel.load(std::sync::atomic::Ordering::Relaxed), "Cancelled");
+                if let Some(status) = child.try_wait()? {
+                    ensure!(status.success(), "Video2X {name}: {status}");
                     break;
                 }
-                if cfg!(windows) && !name.starts_with("FFmpeg") && std::time::Instant::now()>=deadline{
+                if cfg!(windows) && !name.starts_with("FFmpeg") && std::time::Instant::now() >= deadline {
                     child.kill()?;
                     child.wait()?;
                     break;
@@ -420,12 +461,18 @@ impl Pipeline {
                 std::thread::sleep(std::time::Duration::from_millis(50));
             }
         }
+        for handle in self.2.drain(..) {
+            handle
+                .join()
+                .map_err(|_| anyhow::anyhow!("Video2X pipe thread failed"))??;
+        }
         Ok(())
     }
 }
+
 // All intermediate video stays in bounded OS pipes. YUV420P at 4K takes
 // ~12 MiB per frame. Avoid per-frame FFV1 work and frame-thread backlogs.
-fn raw_pipe(cmd: &mut Command) {
+fn raw_pipe(cmd: &mut Command, bare: bool) {
     cmd.args([
         "-map",
         "0:V:0",
@@ -442,7 +489,7 @@ fn raw_pipe(cmd: &mut Command) {
         "-fps_mode",
         "passthrough",
         "-f",
-        "matroska",
+        if bare { "rawvideo" } else { "matroska" },
         "pipe:1",
     ]);
 }
@@ -489,98 +536,203 @@ fn preferred_device(exe: &Path, base: &Path, codec: &str, cancel: &AtomicBool) -
         .or_else(|| discrete_device(&String::from_utf8_lossy(&output.stderr), codec))
 }
 
-impl Prepared{
-pub fn stream(&self,ffmpeg:&Path,cancel:&AtomicBool)->Result<(Pipeline,Stdio)>{
-    let (exe,base)=paths(&dir()?);
-    let mut group=Pipeline::default();
-    let device=preferred_device(&exe,&base,&self.codec,cancel);
-    ensure!(!cancel.load(std::sync::atomic::Ordering::Relaxed), "Cancelled");
-    // Decode B-frames in FFmpeg so Video2X always gets intra-only pictures.
-    let mut cmd=hidden_command(ffmpeg);
-    cmd.stdin(Stdio::null()).args(["-nostdin","-v","error","-xerror","-noautorotate","-i"])
-       .arg(&self.source);
-    raw_pipe(&mut cmd);
-    let mut input=group.spawn("FFmpeg input",cmd)?;
-    let (mul,factor)=(self.mul,self.factor);
-    for (stage, n) in [
-        ("rife", mul),
-        (if self.anime { "realesrgan" } else { "realcugan" }, factor),
-    ] {
-        if n == 1 {
-            continue;
+pub fn supports_parallel(m: &MediaInfo, scale: u32) -> bool {
+    parallel::Layout::eligible(m, scale)
+}
+
+pub fn streams_label() -> &'static str {
+    pick("Потоки апскейла", "Upscaling streams")
+}
+
+fn enough_memory(data: &str) -> bool {
+    let mut lines = data.lines().filter(|s| !s.trim().is_empty());
+    let Some(line) = lines.next() else { return false };
+    if lines.next().is_some() {
+        return false;
+    }
+    let Some((total, free)) = line.split_once(',') else {
+        return false;
+    };
+    total.trim().parse::<u32>().is_ok_and(|v| v >= 8000)
+        && free.trim().parse::<u32>().is_ok_and(|v| v >= 6144)
+}
+
+pub fn streams(p: &Preset, m: &MediaInfo, cancel: &AtomicBool) -> u8 {
+    if !parallel::Layout::eligible(m, plan(p, m).0) {
+        return 1;
+    }
+    match p.upscale_streams {
+        2 => return 2,
+        0 if p.codec.ends_with("_nvenc") => {}
+        _ => return 1,
+    }
+    let Ok(data) = media::output_interruptible(
+        hidden_command(crate::monitor::smi()).args([
+            "--query-gpu=memory.total,memory.free",
+            "--format=csv,noheader,nounits",
+        ]),
+        Some(cancel),
+    ) else {
+        return 1;
+    };
+    if data.status.success() && enough_memory(&String::from_utf8_lossy(&data.stdout)) {
+        2
+    } else {
+        1
+    }
+}
+
+impl Prepared {
+    pub fn input_args(&self, args: &mut Vec<String>) {
+        args.push("-nostdin".into());
+        if let Some(layout) = &self.dual {
+            layout.input_args(args);
+        } else {
+            args.extend(["-f".into(), "matroska".into(), "-i".into(), "pipe:0".into()]);
         }
+    }
+
+    fn upscaler(&self) -> &'static str {
+        if self.anime { "realesrgan" } else { "realcugan" }
+    }
+
+    fn processor(
+        &self,
+        stage: &str,
+        n: u32,
+        device: Option<u32>,
+        dest: &str,
+        codec: &str,
+    ) -> Result<Command> {
+        let (exe, base) = paths(&dir()?);
         #[cfg(windows)]
-        let (mut cmd,src)=(hidden_command(&exe),"pipe:0");
+        let (mut cmd, src) = (hidden_command(&exe), "pipe:0");
         // On Linux the CLI reads hotkeys from stdin even with --no-progress.
         // Pass a separate fd to libavformat. No filenames enter shell text.
         #[cfg(not(windows))]
-        let (mut cmd,src)={
-            let mut c=hidden_command("/bin/sh");
-            c.args(["-c",r#"exec "$@" 3<&0 </dev/null"#,"video2x"]).arg(&exe);
-            (c,"/dev/fd/3")
+        let (mut cmd, src) = {
+            let mut c = hidden_command("/bin/sh");
+            c.args(["-c", r#"exec "$@" 3<&0 </dev/null"#, "video2x"])
+                .arg(&exe);
+            (c, "/dev/fd/3")
         };
-        #[cfg(windows)]
-        let channel=crate::win_stream::Channel::new()?;
-        #[cfg(windows)]
-        let dest=channel.path.as_str();
-        #[cfg(not(windows))]
-        let dest="pipe:1.mkv";
-        cmd.current_dir(&base).stdin(input)
-            .args(["--no-progress","--log-level","error","-i",src,"-o",dest])
-            .args([
-                "--no-copy-streams",
-                "-c",
-                "rawvideo",
-                "--thread-count",
-                "1",
-                "--pix-fmt",
-                "yuv420p",
-                "-p",
-                stage,
-            ]);
-        if let Some(id) = device { cmd.arg("-d").arg(id.to_string()); }
-        match stage {
-            "rife" => {
-                cmd.args(["--rife-model", "rife-v4.6", "-t", "25", "-m"])
-                    .arg(n.to_string());
-            }
-            "realcugan" => {
-                cmd.args(["--realcugan-model", "models-se", "-s"])
-                    .arg(n.to_string());
-            }
-            _ => {
-                cmd.args(["--realesrgan-model", "realesr-animevideov3", "-s"])
-                    .arg(n.to_string());
-            }
+        cmd.current_dir(&base).args([
+            "--no-progress",
+            "--log-level",
+            "error",
+            "-i",
+            src,
+            "-o",
+            dest,
+            "--no-copy-streams",
+            "-c",
+            codec,
+            "--thread-count",
+            "1",
+            "--pix-fmt",
+            "yuv420p",
+            "-p",
+            stage,
+        ]);
+        if let Some(id) = device {
+            cmd.arg("-d").arg(id.to_string());
         }
+        match stage {
+            "rife" => cmd.args(["--rife-model", "rife-v4.6", "-t", "25", "-m"]),
+            "realcugan" => cmd.args(["--realcugan-model", "models-se", "-s"]),
+            _ => cmd.args(["--realesrgan-model", "realesr-animevideov3", "-s"]),
+        }
+        .arg(n.to_string());
+        Ok(cmd)
+    }
+
+    fn stage(
+        &self,
+        group: &mut Pipeline,
+        stage: &'static str,
+        n: u32,
+        device: Option<u32>,
+        input: Stdio,
+        _cancel: &AtomicBool,
+    ) -> Result<Stdio> {
+        #[cfg(windows)]
+        let channel = crate::win_stream::Channel::new("mkv")?;
+        #[cfg(windows)]
+        let dest = channel.path.as_str();
         #[cfg(not(windows))]
-        {input=group.spawn(stage,cmd)?;}
+        let dest = "pipe:1.mkv";
+        let mut cmd = self.processor(stage, n, device, dest, "rawvideo")?;
+        cmd.stdin(input);
+        #[cfg(not(windows))]
+        {
+            Ok(group.spawn(stage, cmd)?.into())
+        }
         #[cfg(windows)]
         {
-            #[cfg(test)] eprintln!("starting {stage}");
-            let mut child=cmd.stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().context(stage)?;
+            let mut child = cmd
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .context(stage)?;
             crate::performance::child(&child);
             group.1.push(drain(child.stdout.take().unwrap()));
             group.1.push(drain(child.stderr.take().unwrap()));
-            group.0.push((stage,child));
-            input=match channel.connect(&mut group.0.last_mut().unwrap().1,cancel){
-                Ok(stream)=>{#[cfg(test)] eprintln!("connected {stage}");stream},
-                Err(e)=>anyhow::bail!("Video2X {stage}: {e}\n{}",group.diagnostics())
-            };
-        }
-        if stage == "rife" {
-            if let Some(rate) = &self.select_rate {
-                let mut filter = hidden_command(ffmpeg);
-                filter.stdin(input).args(["-nostdin", "-v", "error", "-xerror",
-                    "-f", "matroska", "-i", "pipe:0", "-vf"])
-                    .arg(format!("setpts=PTS-STARTPTS,{}fps={rate}", self.extend_tail(0.)));
-                raw_pipe(&mut filter);
-                input = group.spawn("FFmpeg frame selection", filter)?;
+            group.0.push((stage, child));
+            match channel.connect(&mut group.0.last_mut().unwrap().1, _cancel) {
+                Ok(stream) => Ok(stream.into()),
+                Err(e) => anyhow::bail!("Video2X {stage}: {e}\n{}", group.diagnostics()),
             }
         }
     }
-    Ok((group,input))
-}
+
+    pub fn stream(&self, ffmpeg: &Path, cancel: &AtomicBool) -> Result<(Pipeline, Stdio)> {
+        let (exe, base) = paths(&dir()?);
+        let mut group = Pipeline::default();
+        let device = preferred_device(&exe, &base, &self.codec, cancel);
+        ensure!(!cancel.load(std::sync::atomic::Ordering::Relaxed), "Cancelled");
+        // Decode B-frames once. Only split the spatial model, never RIFE.
+        let mut cmd = hidden_command(ffmpeg);
+        cmd.stdin(Stdio::null())
+            .args(["-nostdin", "-v", "error", "-xerror", "-noautorotate", "-i"])
+            .arg(&self.source);
+        raw_pipe(&mut cmd, self.dual.is_some() && self.mul == 1);
+        let mut input = group.spawn("FFmpeg input", cmd)?;
+        if self.mul > 1 {
+            let rife = self.stage(&mut group, "rife", self.mul, device, input.into(), cancel)?;
+            if self.select_rate.is_none() && self.dual.is_none() {
+                let result = if self.factor > 1 {
+                    self.stage(&mut group, self.upscaler(), self.factor, device, rife, cancel)?
+                } else {
+                    rife
+                };
+                return Ok((group, result));
+            }
+            let mut filter = hidden_command(ffmpeg);
+            filter.stdin(rife).args([
+                "-nostdin", "-v", "error", "-xerror", "-f", "matroska", "-i", "pipe:0",
+            ]);
+            if let Some(rate) = &self.select_rate {
+                filter
+                    .arg("-vf")
+                    .arg(format!("setpts=PTS-STARTPTS,{}fps={rate}", self.extend_tail(0.)));
+            }
+            raw_pipe(&mut filter, self.dual.is_some());
+            input = group.spawn("FFmpeg frame selection", filter)?;
+        }
+        let output = if let Some(layout) = &self.dual {
+            parallel::start(self, &mut group, input, layout, device, cancel)?
+        } else {
+            self.stage(
+                &mut group,
+                self.upscaler(),
+                self.factor,
+                device,
+                input.into(),
+                cancel,
+            )?
+        };
+        Ok((group, output))
+    }
 }
 
 #[test]
@@ -674,10 +826,11 @@ fn enhance_export() -> Result<()> {
             .status()?
             .success()
     );
-    for (i, anime, fps) in [(0, false, 8.), (1, true, 4.), (2, false, 10.)] {
+    for (i, anime, fps) in [(0, false, 8.), (1, true, 4.), (2, false, 10.), (3, true, 9.)] {
         let p = Preset {
             codec: codec.into(),
             improve: true,
+            upscale_streams: if i==0 {1} else {2},
             fps_mode: "custom".into(),
             fps,
             resolution_mode: "custom".into(),
@@ -789,6 +942,139 @@ fn preserve_nominal_thirty()->Result<()>{
         let data:serde_json::Value=serde_json::from_slice(&result.stdout)?;
         assert_eq!(data["streams"][0]["avg_frame_rate"],*rate);
         assert_eq!(data["streams"][0]["nb_frames"],"45");
+    }
+    Ok(())
+}
+
+#[test]
+fn parallel_limits() {
+    assert!(enough_memory("12282, 8412\r\n"));
+    assert!(!enough_memory("12282, 6100"));
+    assert!(!enough_memory("4096, 3840"));
+    assert!(!enough_memory("12282, N/A"));
+    assert!(!enough_memory("12282, 10400\n12282, 7200"));
+    let mut m = MediaInfo {
+        width: 1920,
+        height: 1080,
+        fps: 24.,
+        video_duration: 60.,
+        ..Default::default()
+    };
+    let mut p = Preset {
+        resolution_mode: "2160p".into(),
+        fps_mode: "60".into(),
+        fps: 60.,
+        upscale_streams: 2,
+        ..Default::default()
+    };
+    let stop = AtomicBool::new(false);
+    assert_eq!(streams(&p, &m, &stop), 2);
+    let ai = Prepared::new(Path::new("source.mp4"), &p, &m, 2, 3);
+    assert_eq!(ai.dual.unwrap().rate, "60");
+    p.upscale_streams = 1;
+    assert_eq!(streams(&p, &m, &stop), 1);
+    p.upscale_streams = 2;
+    m.width = 1921;
+    assert_eq!(streams(&p, &m, &stop), 1);
+    m.width = 2560;
+    m.height = 1440;
+    assert_eq!(streams(&p, &m, &stop), 1);
+    m.width = 1080;
+    m.height = 1920;
+    assert_eq!(streams(&p, &m, &stop), 2);
+    assert_eq!(serde_json::from_str::<Preset>("{}").unwrap().upscale_streams, 0);
+}
+
+#[test]
+#[ignore = "Video2X and Vulkan. Compare the output before lossy encoding."]
+fn compare_spatial_streams() -> Result<()> {
+    let ff = media::find_ffmpeg().unwrap();
+    let probe = media::find_ffprobe(Some(&ff)).unwrap();
+    let tmp = tempfile::tempdir()?;
+    let path = tmp.path().join("input.mkv");
+    let stop = AtomicBool::new(false);
+    ensure!(
+        hidden_command(&ff)
+            .args([
+                "-v",
+                "error",
+                "-f",
+                "lavfi",
+                "-i",
+                "testsrc2=size=96x64:rate=24",
+                "-frames:v",
+                "6",
+                "-c:v",
+                "rawvideo",
+                "-threads:v",
+                "1"
+            ])
+            .arg(&path)
+            .status()?
+            .success()
+    );
+    let info = media::probe_media(&path, &probe)?;
+    let mut reference: Vec<u8> = Vec::new();
+    let order = if std::env::var_os("NWB_TEST_REVERSE").is_some() {
+        [2, 1]
+    } else {
+        [1, 2]
+    };
+    for lanes in order {
+        let p = Preset {
+            upscale_streams: lanes,
+            fps: 60.,
+            fps_mode: "60".into(),
+            resolution_mode: "custom".into(),
+            width: 128,
+            height: 128,
+            ..Default::default()
+        };
+        let ai = prepare(&path, &p, &info)?.unwrap();
+        assert_eq!(ai.dual.is_some(), lanes == 2);
+        let mut args = vec!["-v".into(), "error".into()];
+        ai.input_args(&mut args);
+        let begin = std::time::Instant::now();
+        let (mut group, input) = ai.stream(&ff, &stop)?;
+        let result = hidden_command(&ff)
+            .stdin(input)
+            .args(args)
+            .args([
+                "-c:v",
+                "rawvideo",
+                "-threads:v",
+                "1",
+                "-pix_fmt",
+                "yuv420p",
+                "-f",
+                "rawvideo",
+                "pipe:1",
+            ])
+            .output()?;
+        ensure!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+        group.finish(&stop)?;
+        let frame_size = 192 * 128 * 3 / 2;
+        eprintln!(
+            "Streams {lanes}, frames {}, time {:?}",
+            result.stdout.len() / frame_size,
+            begin.elapsed()
+        );
+        assert_eq!(result.stdout.len(), 15 * frame_size);
+        if reference.is_empty() {
+            reference = result.stdout;
+        } else {
+            for (i, (a, b)) in reference
+                .chunks_exact(frame_size)
+                .zip(result.stdout.chunks_exact(frame_size))
+                .enumerate()
+            {
+                ensure!(a == b, "Different pixels at frame {i}");
+            }
+        }
     }
     Ok(())
 }

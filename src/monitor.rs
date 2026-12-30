@@ -21,7 +21,7 @@ pub struct Monitor {
     rx: Option<mpsc::Receiver<String>>,
     last: Option<Instant>,
 }
-fn gpu_info() -> String {
+pub(crate) fn smi() -> std::path::PathBuf {
     #[cfg(not(windows))]
     let exe="nvidia-smi";
     #[cfg(windows)]
@@ -29,7 +29,10 @@ fn gpu_info() -> String {
         .map(std::path::PathBuf::from)
         .unwrap_or_else(|| "C:\\Windows".into())
         .join("System32/nvidia-smi.exe");
-    if let Ok(o)=crate::media::hidden_command(exe).args(["--query-gpu=name,utilization.gpu,utilization.encoder,utilization.decoder,temperature.gpu,memory.used,memory.total","--format=csv,noheader,nounits"]).output() && o.status.success(){
+    exe.into()
+}
+fn gpu_info() -> String {
+    if let Ok(o)=crate::media::hidden_command(smi()).args(["--query-gpu=name,utilization.gpu,utilization.encoder,utilization.decoder,temperature.gpu,memory.used,memory.total","--format=csv,noheader,nounits"]).output() && o.status.success(){
  let text=String::from_utf8_lossy(&o.stdout).lines().filter_map(|line|{
  let v:Vec<_>=line.split(',').map(str::trim).collect();
  (v.len()==7).then(||crate::local_format!("{}   ·   GPU {}%   ·   NVENC {}%   ·   NVDEC {}%   ·   {} °C   ·   Видеопамять {} / {} МиБ","{}   {nwb_part2} {}{nwb_part4} {}{nwb_part6} {}%   ·   {} {nwb_part10} {} / {} {nwb_part14}",[nwb_part2="·   GPU",nwb_part4="%   ·   NVENC",nwb_part6="%   ·   NVDEC",nwb_part10="°C   ·   VRAM",nwb_part14="MiB"],v[0],v[1],v[2],v[3],v[4],v[5],v[6]))

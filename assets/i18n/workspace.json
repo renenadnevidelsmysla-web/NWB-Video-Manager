@@ -433,5 +433,35 @@
   "Начать с удалением подлинников",
   "Старт с удалением исходников",
   "Начать съ удаленіемъ"
+ ],
+ "Upscaling streams": [
+  "超分辨率并行流",
+  "Flujos de escalado",
+  "अपस्केलिंग स्ट्रीम",
+  "Fluxos de ampliação",
+  "アップスケールの並列数",
+  "Ölçekleme akışları",
+  "Масштаблаш оқимлари",
+  "Upscaling-Streams",
+  "Flux de mise à l’échelle",
+  "Flussi di ingrandimento",
+  "Потоки увеличенія",
+  "Потоки апскейла",
+  "Потоки увеличенія"
+ ],
+ "Two streams upscale different frames concurrently and use more VRAM. Auto tries two with NVENC, 6 GiB free VRAM and model output up to 4K.": [
+  "2 个流可并行放大不同的帧，但会占用更多显存。使用 NVENC 时，如果可用显存至少为 6 GiB ，模型输出不超过 4K，自动模式会尝试使用2 个流。",
+  "Dos flujos amplían fotogramas en paralelo y usan más VRAM. El modo automático prueba dos con NVENC, 6 GiB libres y salida del modelo de hasta 4K.",
+  "दो स्ट्रीम एक साथ अलग-अलग फ़्रेम बढ़ाती हैं और अधिक VRAM लेती हैं। ऑटो मोड NVENC, 6 GiB खाली VRAM और 4K तक के मॉडल आउटपुट पर दो स्ट्रीम आज़माता है।",
+  "Dois fluxos ampliam quadros em paralelo e usam mais VRAM. O modo automático testa dois com NVENC, 6 GiB livres e saída do modelo até 4K.",
+  "2ストリームでは2つのフレームを並列に拡大するため、VRAMの使用量が増えます。自動ではNVENC使用時に空きVRAMが6 GiB以上でモデル出力が4K以下なら2ストリームを試します。",
+  "İki akış farklı kareleri aynı anda büyütür ve daha fazla VRAM kullanır. Otomatik mod NVENC ile 6 GiB boş VRAM ve en fazla 4K model çıkışında iki akışı dener.",
+  "Икки оқим кадрларни бир вақтда катталаштиради ва кўпроқ видеохотира ишлатади. NVENC, 6 ГиБ бўш видеохотира ва модел чиқиши 4K гача бўлса, автоматик режим икки оқимни синаб кўради.",
+  "Zwei Streams vergrößern Bilder parallel und benötigen mehr VRAM. Automatik versucht zwei bei NVENC, 6 GiB freiem VRAM und einer Modellausgabe bis 4K.",
+  "Deux flux traitent des images en parallèle et utilisent plus de mémoire vidéo. Le mode auto en essaie deux avec NVENC, 6 Gio libres et une sortie du modèle jusqu’à 4K.",
+  "Due flussi elaborano fotogrammi in parallelo e usano più VRAM. La modalità automatica ne prova due con NVENC, 6 GiB liberi e uscita del modello fino a 4K.",
+  "Два потока вкупе увеличивают кадры и просят больше памяти. Авто пробует два при NVENC, 6 ГиБ вольной памяти и выходе модели до 4K.",
+  "Параллельная обработка двух кадров требует больше видеопамяти. Авто пробует два потока при NVENC, 6 ГиБ свободной памяти и выходе модели до 4K.",
+  "Два потока обрабатываютъ кадры параллельно. Авто пробуетъ два при NVENC, 6 ГиБ свободной видеопамяти и выходѣ модели до 4K."
  ]
 }

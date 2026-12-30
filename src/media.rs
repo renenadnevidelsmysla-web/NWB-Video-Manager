@@ -351,6 +351,9 @@ pub fn effective_fps(source:f64,target:f64)->f64{
     if nominal(source) && nominal(target){source}else{target}
 }
 pub(crate) fn rate_arg(f:f64)->String{
+    for num in [24000,48000,60000,72000,90000,120000] {
+        if (f-num as f64/1001.).abs()<1e-8 {return format!("{num}/1001");}
+    }
     if (f-30000./1001.).abs()<1e-8 {"30000/1001".into()}
     else if (f-29.97).abs()<1e-8 {"2997/100".into()}
     else {((f*1_000_000.).round()/1_000_000.).to_string()}
@@ -678,8 +681,8 @@ fn build_timeline_command(
     // Use the processed video only for picture data. Keep all original inputs
     // and stream indices for audio, subtitles, chapters and metadata.
     let processed=input_index;
-    if timeline.prepared.is_some(){
-        args.extend(["-nostdin".into(),"-f".into(),"matroska".into(),"-i".into(),"pipe:0".into()]);
+    if let Some(ai)=&timeline.prepared{
+        ai.input_args(&mut args);
         input_index+=1;
     }
     let splice_index=input_index;
@@ -1270,7 +1273,7 @@ fn run_with_input(ffmpeg: &Path, args: &[String], total_duration: f64, output: &
             if progress_tx.send(line).is_err() { break; }
         }
     });
-    let mut last_progress = -1i32;
+    let mut last_progress = 0u8;
     let mut current_fps = 0.0;
     let mut cancelled = false;
     loop {
@@ -1289,7 +1292,7 @@ fn run_with_input(ffmpeg: &Path, args: &[String], total_duration: f64, output: &
         } else if let Some(value) = line.strip_prefix("out_time_us=").or_else(|| line.strip_prefix("out_time_ms=")) {
             if let Ok(time_us) = value.parse::<f64>() {
                 let percent = ((time_us / 1_000_000.0 / total_duration.max(0.001)) * 100.0).clamp(0.0, 99.0) as i32;
-                if percent != last_progress { progress(percent as u8, current_fps); last_progress = percent; }
+                last_progress = percent as u8;
             }
         } else if let Some(value) = line.strip_prefix("out_time=") {
             let parts: Vec<_> = value.split(':').collect();
@@ -1298,8 +1301,11 @@ fn run_with_input(ffmpeg: &Path, args: &[String], total_duration: f64, output: &
                 let m = parts[1].parse::<f64>().unwrap_or(0.0);
                 let s = parts[2].parse::<f64>().unwrap_or(0.0);
                 let percent = (((h * 3600.0 + m * 60.0 + s) / total_duration.max(0.001)) * 100.0).clamp(0.0, 99.0) as i32;
-                if percent != last_progress { progress(percent as u8, current_fps); last_progress = percent; }
+                last_progress = percent as u8;
             }
+        } else if line == "progress=continue" {
+            // One update per FFmpeg report, even when 1% takes several minutes.
+            progress(last_progress,current_fps);
         }
     }
     let status = child.wait().context(crate::settings::text("Не удалось дождаться завершения FFmpeg"))?;

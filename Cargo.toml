@@ -1,6 +1,6 @@
 [package]
 name = "nwb-video"
-version = "11.1.0"
+version = "11.2.0"
 edition = "2024"
 rust-version = "1.95"
 description = "NWB VIDEO — Rust desktop video encoding queue for NVENC, QSV and AMF"

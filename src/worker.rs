@@ -106,9 +106,12 @@ pub fn start_worker(
                     task.preset.cq=crate::quality::optimal(&task.source,&task.preset,&cancel_thread)?;
                 }
                 let mut enhancement=None;
+                let mut upscale=None;
                 if !task.preset.copy_video && (task.preset.fps_mode!="source" || task.preset.resolution_mode!="source"){
                     let m=crate::media::probe_media_interruptible(&task.source,ffprobe,Some(&cancel_thread))?;
-                    enhancement=crate::enhance::notice(crate::enhance::plan(&task.preset,&m));
+                    let plan=crate::enhance::plan(&task.preset,&m);
+                    enhancement=crate::enhance::notice(plan);
+                    if plan.0>1 { upscale=Some(m); }
                 }
                 if task.preset.mass_compression {
                     let _ = sender.send(WorkerEvent::TaskPhase {
@@ -144,30 +147,49 @@ pub fn start_worker(
                     .suffix(".mp4")
                     .tempfile_in(output.parent().unwrap_or_else(|| std::path::Path::new(".")))?
                     .into_temp_path();
-                let _ = sender.send(WorkerEvent::TaskPhase {
-                    id: task.id.clone(),
-                    message: if let Some(label)=enhancement{format!("Video2X · {label}")}else if task.preset.copy_video {crate::settings::pick("Копирование видео…","Copying video…").into()} else {crate::settings::text("Кодирование…").into()},
-                });
-                run_encode(
-                    &ffmpeg,
-                    &ffprobe,
-                    &task.source,
-                    &task.preset,
-                    &staging,
-                    &cancel_thread,
-                    || {let _=sender.send(WorkerEvent::ChaptersOmitted(task.source.clone()));},
-                    {
-                        let tx = sender.clone();
-                        let id = task.id.clone();
-                        move |percent, fps| {
-                            let _ = tx.send(WorkerEvent::Progress {
-                                id: id.clone(),
-                                percent,
-                                fps,
-                            });
+                // Resolve per source, after any CQ tests. Keep the saved preset on Auto.
+                if let Some(info)=&upscale {
+                    task.preset.upscale_streams=crate::enhance::streams(&task.preset,info,&cancel_thread);
+                }
+                let mut retried=false;
+                let mut description=String::new();
+                let mut announced=false;
+                loop {
+                    if let Some(label)=enhancement {
+                        description=format!("Video2X · {label}");
+                        if upscale.is_some() {
+                            let streams=if retried {"2 → 1"}else if task.preset.upscale_streams==2 {"2"}else{"1"};
+                            description.push_str(&format!(" · {} {streams}",crate::enhance::streams_label()));
                         }
-                    },
-                )?;
+                    }
+                    let _ = sender.send(WorkerEvent::TaskPhase {
+                        id: task.id.clone(),
+                        message: if enhancement.is_some() { description.clone() } else if task.preset.copy_video {crate::settings::pick("Копирование видео…","Copying video…").into()} else {crate::settings::text("Кодирование…").into()},
+                    });
+                    let start=std::time::Instant::now();
+                    let mut progressed=false;
+                    let result=run_encode(&ffmpeg,&ffprobe,&task.source,&task.preset,&staging,&cancel_thread,
+                        || {
+                            if !announced {
+                                announced=true;
+                                let _=sender.send(WorkerEvent::ChaptersOmitted(task.source.clone()));
+                            }
+                        },
+                        |percent,fps| {
+                            progressed|=percent>0 || fps>0.;
+                            let _=sender.send(WorkerEvent::Progress{id:task.id.clone(),percent,fps});
+                        });
+                    // A driver can reject a second context. Retry only on startup,
+                    // always against the unpublished temporary output.
+                    if result.is_err() && upscale.is_some() && task.preset.upscale_streams==2
+                        && !progressed && start.elapsed().as_secs()<120 && !cancel_thread.load(Ordering::Acquire) {
+                        task.preset.upscale_streams=1;
+                        retried=true;
+                        continue;
+                    }
+                    result?;
+                    break;
+                }
                 let output_bytes = std::fs::metadata(&*staging)?.len();
                 if cancel_thread.load(Ordering::Relaxed) {
                     anyhow::bail!(crate::settings::text("Обработка остановлена пользователем"));
@@ -239,7 +261,7 @@ pub fn start_worker(
                 if shared.contains(&task.id) {
                     status.push_str(crate::settings::pick(" · исходник используется повторно и сохранён"," · shared source kept"));
                 }
-                if let Some(label)=enhancement{status=format!("Video2X · {label} · {status}");}
+                if enhancement.is_some(){status=format!("{description} · {status}");}
                 Ok((output, status))
             })();
             let mut r = Record {

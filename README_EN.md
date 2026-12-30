@@ -1,6 +1,14 @@
-# NWB Video Manager 11.1.0 — User guide
+# NWB Video Manager 11.2.0 — User guide
 
-## New in 11.1.0
+## New in 11.2.0
+
+**Conversion → Upscaling streams** appears when the resolution increases. Choose **1** to use the previous single-stream path. **2** lets two copies of the spatial model process different frames on the same GPU. RIFE runs once on consecutive frames. Video and audio tracks are assembled in order. Only one video in the queue runs at a time.
+
+**Auto** defaults to one stream. It tries two with NVENC when a single NVIDIA GPU reports at least 8,000 MiB total and 6,144 MiB free via nvidia-smi. The model's untrimmed output must fit within 4K (up to 4096 × 2160 pixels in area, including portrait). A 1440p source scaled 2× exceeds this limit even if the final file is 2160p. Manual **2** can also be used with other Vulkan GPUs. It uses more memory. Short clips and unsupported dimensions use one stream.
+
+The queue reports the stream count. **2 → 1** indicates a retry after an early failure. Compare **1** and **2** on the same clip to check performance. The queue refreshes encoding speed between percentage changes. The model package is unchanged.
+
+## Frame selection
 
 - For 1080p24 to 4K60, NWB selects the 60 frames per second to keep before upscaling. This saves about one in six upscale operations. Cuts and playback speed changes retain the original timing path.
 - RIFE and the upscaler now pass uncompressed frames through memory pipes. On multi-GPU systems NWB prefers a discrete Vulkan device and tries to match the vendor of the hardware encoder. Existing Video2X models still work.
@@ -122,7 +130,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.1.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v11.2.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

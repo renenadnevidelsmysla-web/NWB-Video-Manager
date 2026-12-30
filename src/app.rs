@@ -1034,11 +1034,13 @@ impl NwbVideoApp {
                     }
                     if ai && !self.depth_refresh && (self.preset.resolution_mode!="source" || self.preset.fps_mode!="source"){
                         let mut counts=[0usize;2];
+                        let mut parallel_available=false;
                         let mut p=self.preset.clone();
                         for (path,info) in self.input_paths.iter().zip(&self.depth.sources){
                             let Some(info)=info else{continue};
                             p.fx=self.edits.get(path).map(|e|e.studio.fx.clone()).unwrap_or_default();
                             let (scale,rate)=crate::enhance::plan(&p,info);
+                            parallel_available|=crate::enhance::supports_parallel(info,scale);
                             counts[0]+=usize::from(scale>1);
                             counts[1]+=usize::from(rate>1);
                         }
@@ -1049,6 +1051,17 @@ impl NwbVideoApp {
                             ui.horizontal_wrapped(|ui|{
                                 ui.selectable_value(&mut self.preset.anime,false,crate::settings::pick("Стандартное","Standard"));
                                 ui.selectable_value(&mut self.preset.anime,true,crate::settings::pick("Для аниме","For anime"));
+                            });ui.end_row();
+                        }
+                        if parallel_available{
+                            let help=crate::settings::pick(
+                                "Два потока увеличивают разные кадры одновременно и требуют больше видеопамяти. Авто выбирает два для NVENC при наличии 6 ГиБ свободной видеопамяти и размере кадра модели до 4K.",
+                                "Two streams upscale different frames concurrently and use more VRAM. Auto tries two with NVENC, 6 GiB free VRAM and model output up to 4K.");
+                            ui.label(crate::enhance::streams_label()).on_hover_text(help);
+                            ui.horizontal_wrapped(|ui|{
+                                for (n,title) in [(0,crate::settings::pick("Авто","Auto")),(1,"1"),(2,"2")] {
+                                    ui.selectable_value(&mut self.preset.upscale_streams,n,title).on_hover_text(help);
+                                }
                             });ui.end_row();
                         }
                         if counts[1]>0{

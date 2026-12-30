@@ -34,7 +34,7 @@ $monitor=Start-Job -ScriptBlock {
         Get-Process video2x,ffmpeg -ErrorAction SilentlyContinue | Select-Object ProcessName,CPU,WorkingSet64 | Format-Table | Out-String
     }
 }
-cargo +1.95.0 test --locked -- --ignored enhance_export --nocapture
+cargo +1.95.0 test --locked -- --ignored enhance_export compare_spatial_streams --nocapture --test-threads=1
 $code=$LASTEXITCODE
 Stop-Job $monitor
 Receive-Job $monitor -ErrorAction SilentlyContinue
