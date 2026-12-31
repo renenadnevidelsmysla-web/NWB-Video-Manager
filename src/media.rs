@@ -92,6 +92,7 @@ pub struct AudioStream {
 
 #[derive(Clone, Debug, Default)]
 pub struct MediaInfo {
+    pub embedded_text: Vec<(usize,String,String)>,
     pub chapters: Vec<(f64,String)>,
     pub video_codec:String, pub video_bps:u64,
     pub duration: f64,
@@ -329,7 +330,13 @@ pub(crate) fn probe_media_interruptible(path: &Path, ffprobe: &Path, cancel: Opt
         let start=ch["start_time"].as_str()?.parse::<f64>().ok()?;
         (start.is_finite() && start>=0.).then(||(start,json_string(ch["tags"].get("title"))))
     }).collect();
-    Ok(MediaInfo { chapters,
+    let embedded_text=streams.iter().filter(|s|s["codec_type"]=="subtitle" &&
+        matches!(s["codec_name"].as_str(),Some("ass"|"ssa"|"subrip"|"mov_text"|"webvtt"|"text"|"microdvd"|"sami"|"subviewer")))
+        .filter_map(|s|Some((s["index"].as_u64()? as usize,
+            s["tags"]["language"].as_str().unwrap_or("und").to_owned(),
+            s["tags"]["title"].as_str().or_else(||s["tags"]["handler_name"].as_str()).unwrap_or("").to_owned())))
+        .collect();
+    Ok(MediaInfo { embedded_text, chapters,
         video_codec:json_string(video.get("codec_name")),video_bps:json_u64(video.get("bit_rate"),json_u64(video["tags"].get("BPS").or_else(||video["tags"].get("BPS-eng")),0)),
         duration, video_duration, width, height, fps,
         audio_streams,
@@ -733,6 +740,8 @@ fn build_timeline_command(
     let frame_time = |seconds:f64| if preset.copy_video {seconds} else {(seconds*fps).round()/fps};
     let main_span = frame_time(main_info.video_duration).min(main_info.video_duration);
     let mut map_subs=Vec::new();
+    let mut embedded_maps=Vec::new();
+    let mut embedded_inputs=0usize;
     for (i,track) in preset.imports().enumerate().filter(|_|soft) {
         let dir=temp_dir.join(format!("subs{i}"));
         fs::create_dir_all(&dir)?;
@@ -746,6 +755,30 @@ fn build_timeline_command(
             map_subs.push(track.name.clone());
         }
     }
+    if sample.is_none() {
+        let delay=preview_duration+timeline.intro.as_ref().map_or(0.,|(_,i)|frame_time(i.video_duration));
+        for (index,lang,title) in &main_info.embedded_text {
+            if preset.excluded_subs.contains(index) { continue; }
+            let mapping=if preset.cuts.is_empty() && preset.fx.speed==1. && delay==0. {
+                format!("{main_index}:{index}")
+            } else {
+                // A trimmed input contains only one segment. Retime from the full source.
+                let file=temp_dir.join(format!("embedded-{index}.srt"));
+                let out=output_interruptible(hidden_command(ffmpeg).args(["-nostdin","-v","error","-y","-i"])
+                    .arg(source).args(["-map",&format!("0:{index}"),"-c:s","srt"]).arg(&file),cancel)?;
+                if !out.status.success(){bail!("{}",String::from_utf8_lossy(&out.stderr));}
+                if fs::metadata(&file)?.len()==0 {continue;}
+                let track=crate::subtitles::Track::load(&file)?.tempo(&timeline.kept,preset.fx.speed)?;
+                if track.count==0 {continue;}
+                fs::write(&file,track.text)?;
+                args.extend(["-itsoffset".into(),format!("{delay:.9}"),"-i".into(),file.to_string_lossy().into_owned()]);
+                embedded_inputs+=1;
+                format!("{}:s:0",input_index+map_subs.len()+embedded_inputs-1)
+            };
+            embedded_maps.push((mapping,lang,title));
+        }
+    }
+
 
     let mut filter_parts = Vec::<String>::new();
     if !preset.copy_video {
@@ -806,7 +839,7 @@ fn build_timeline_command(
     let plan=preset.audio_plan.as_deref();
     let selected:Vec<_>=plan.unwrap_or_default().iter().map(|r|r.info.clone()).collect();
     let main_audio_streams=if plan.is_some(){&selected}else{&main_info.audio_streams};
-    let mut next_input=input_index+map_subs.len();
+    let mut next_input=input_index+map_subs.len()+embedded_inputs;
     let main_audio_count = main_audio_streams.len();
     let needs_timeline = preset.fx.speed!=1. || timeline.has_extras() || !preset.cuts.is_empty();
     let needs_volume = volume_db.abs() > 0.01;
@@ -963,7 +996,11 @@ fn build_timeline_command(
             format!("-metadata:s:s:{i}"),format!("handler_name={name}"),
             format!("-disposition:s:{i}"),if i==0{"default".into()}else{"0".into()}]);
     }
-    if preset.copy_video && !splice {args.extend(["-map".into(),"0:s?".into()]);}
+    for (offset,(mapping,lang,title)) in embedded_maps.into_iter().enumerate(){
+        let i=map_subs.len()+offset;
+        args.extend(["-map".into(),mapping,format!("-metadata:s:s:{i}"),format!("language={lang}")]);
+        if !title.is_empty(){args.extend([format!("-metadata:s:s:{i}"),format!("handler_name={title}")]);}
+    }
     args.extend(["-c:s".into(),"mov_text".into(),"-movflags".into(),"+faststart".into(),"-f".into(),"mp4".into()]);
     args.push(output_path.to_string_lossy().into_owned());
     Ok((args, sample.map_or(full_duration, |s| s.length)))
@@ -1044,12 +1081,10 @@ pub fn run_encode(
     let (args, total_duration) = build_timeline_command(ffmpeg, source, preset, output, temp_dir.path(), &timeline, None, Some(cancel))?;
     if preset.copy_source_params && !timeline.main.chapters.is_empty() && timeline.edited(preset){chapters_omitted();}
     let expected=if preset.copy_video && !preset.cuts.is_empty(){
-        let subs=output_interruptible(hidden_command(ffprobe).args(["-v","error","-select_streams","s","-show_entries","stream=index","-of","csv=p=0"]).arg(source),Some(cancel))?;
-        if !subs.status.success() || !subs.stdout.is_empty(){bail!("Embedded subtitles require full encoding and re-import before cutting.");}
         Some(crate::smart::render(ffmpeg,ffprobe,source,&timeline.main,&timeline.kept,temp_dir.path(),cancel,preset.smart)?)
     }else{None};
     if preset.delete_source_after && !total_duration.is_normal(){bail!("Unknown output duration");}
-    let expect_subs=args.iter().filter(|a|a.starts_with("-disposition:s:")).count();
+    let expect_subs=args.iter().filter(|a|a.starts_with("-disposition:s:")).count() + args.windows(2).filter(|a|a[0].starts_with("-metadata:s:s:") && a[1].starts_with("language=")).count();
     run_encode_graph(ffmpeg, ffprobe, &timeline, preset, args, total_duration, output, cancel, &mut progress, true)?;
     if preset.delete_source_after {
         let info=probe_media_interruptible(output,ffprobe,Some(cancel))?;

@@ -1,0 +1,3 @@
+Cut or restore embedded text subtitles before adding each video to the queue. Cut tracks are dimmed. Supported text tracks are kept in MP4 during video copy and re-encoding. Bitmap subtitles cannot be converted to MP4 text. Includes the 12.0.3 Windows Explorer fix and Conversion file menu.
+
+Встроенные текстовые субтитры можно вырезать и вернуть до добавления видео в очередь. Исключённые дорожки затемнены. Остальные поддерживаемые текстовые дорожки сохраняются в MP4 при копировании и перекодировании. Графические субтитры не преобразуются в текст MP4. Включены исправление Проводника и меню файлов «Конвертации» из 12.0.3.

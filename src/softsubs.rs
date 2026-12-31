@@ -253,6 +253,7 @@ enum Done {
 }
 #[derive(Default)]
 pub struct Panel {
+    pub excluded: Vec<usize>,
     cache: Arc<std::sync::Mutex<Cache>>,
     rows: Option<Vec<Stream>>,
     rx: Option<mpsc::Receiver<Result<Done>>>,
@@ -313,13 +314,16 @@ impl Panel {
         }
         ui.add_enabled_ui(self.rx.is_none(),|ui|{
             if self.rows.as_ref().is_some_and(Vec::is_empty){ui.weak(pick("Встроенных дорожек нет","No embedded tracks"));}
-            ui.weak(pick("Изменения сохраняются в новую копию MP4 без перекодирования видео и звука.","Changes go to a new MP4 without re-encoding video or audio."));
+            ui.weak(pick("Вырезанные дорожки не попадут в экспорт. Исходник останется без изменений.","Cut tracks are excluded from export. The source stays unchanged."));
             if self.draft.is_none(){
                 for row in self.rows.clone().unwrap_or_default(){
-                    ui.group(|ui|{
-                        ui.strong(row.label());
+                    let cut=self.excluded.contains(&row.index);
+                    let mut frame=egui::Frame::group(ui.style());
+                    if cut {frame=frame.fill(egui::Color32::from_black_alpha(115));}
+                    frame.show(ui,|ui|{
+                        ui.add_enabled(!cut,egui::Label::new(egui::RichText::new(row.label()).strong()));
                         ui.horizontal_wrapped(|ui|{
-                            if ui.button(format!("{} {}",pick("Извлечь","Extract"),row.ext().to_uppercase())).clicked()
+                            if ui.add_enabled(!cut,egui::Button::new(format!("{} {}",pick("Извлечь","Extract"),row.ext().to_uppercase()))).clicked()
                                 && let Some(to)=target(path,row.ext(),&format!("sub-{}",row.index)){
                                 let p=path.to_owned();let s=row.clone();
                                 let cache=self.cache.clone();
@@ -331,7 +335,7 @@ impl Panel {
                                     Ok(Done::Saved(to))
                                 });
                             }
-                            if ui.add_enabled(row.ext()!="mks",egui::Button::new(pick("Изменить","Edit"))).clicked(){
+                            if ui.add_enabled(!cut && row.ext()!="mks",egui::Button::new(pick("Изменить","Edit"))).clicked(){
                                 let p=path.to_owned();let s=row.clone();
                                 let cache=self.cache.clone();
                                 let rows=self.rows.clone().unwrap_or_default();
@@ -341,13 +345,15 @@ impl Panel {
                                     Ok(Done::Edit(read_track(&file,&s)?,s))
                                 });
                             }
-                            if ui.button(pick("Удалить из копии","Remove from copy")).clicked()
-                                && let Some(to)=target(path,"mp4",&format!("without-{}",row.index)){
-                                let p=path.to_owned();let s=row.clone();
-                                self.start(move||{save(&to,|tmp|remux(&p,Some(&s),None,tmp))?;Ok(Done::Saved(to))});
+                            if cut {
+                                if ui.button(pick("Вернуть","Restore")).clicked(){
+                                    self.excluded.retain(|&id|id!=row.index);
+                                }
+                            } else if ui.button(pick("Вырезать","Cut")).clicked(){
+                                self.excluded.push(row.index);
                             }
                         });
-                        if row.ext()=="mks"{ui.weak(pick("Текстовое редактирование этого формата недоступно.","This format cannot be edited as text."));}
+                        if row.ext()=="mks"{ui.weak(pick("Этот формат не поддерживается при экспорте в MP4.","This format cannot be exported to MP4."));}
                     });
                 }
                 ui.horizontal_wrapped(|ui|{
@@ -500,6 +506,21 @@ fn embedded_roundtrip() -> Result<()> {
     let original = std::fs::read(&src)?;
     let rows = probe(&src)?;
     assert_eq!(rows.len(), 2);
+    let exe=media::find_ffmpeg().unwrap();
+    let probe_exe=media::find_ffprobe(Some(&exe)).unwrap();
+    for (name,copy,excluded,count) in [
+        ("one.mp4",true,vec![rows[1].index],1),
+        ("none.mp4",true,vec![rows[1].index,rows[0].index],0),
+        ("restored.mp4",true,vec![],2),
+        ("encoded.mp4",false,vec![rows[1].index],1),
+    ] {
+        if !copy && media::encoder_available(&exe,"libx264").is_err(){continue;}
+        let preset=crate::models::Preset{copy_video:copy,codec:"libx264".into(),excluded_subs:excluded,..Default::default()};
+        media::run_encode(&exe,&probe_exe,&src,&preset,&p(name),&std::sync::atomic::AtomicBool::new(false),||{},|_,_|{})?;
+        let kept=probe(&p(name))?;
+        assert_eq!(kept.len(),count);
+        if count==1 {assert_eq!(kept[0].lang,"rus");}
+    }
     let mut cache = Cache::default();
     let first = cache.get(&src, &rows[0], &rows)?;
     let second = first.with_file_name(format!("{}.srt", rows[1].index));

@@ -433,6 +433,7 @@ impl NwbVideoApp {
 
     fn attach_tracks(&self,source:&Path,p:&mut Preset){
         let mut rows=self.tracks.get(source).into_iter().flatten();
+        p.excluded_subs=self.softsubs.get(source).map(|panel|panel.excluded.clone()).unwrap_or_default();
         p.track=rows.next().cloned();
         p.extra_tracks=rows.map(|t|t.as_ref().clone()).collect();
         if let Some(&frame)=self.frames.get(source){p.preview_frame_index=frame;}

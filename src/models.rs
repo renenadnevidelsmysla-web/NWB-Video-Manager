@@ -45,6 +45,8 @@ pub struct Preset {
     #[serde(default="optimal_mode")] pub quality_mode:usize,
     pub auto_cq:bool,
     #[serde(default,skip_serializing_if="Vec::is_empty")]
+    pub excluded_subs: Vec<usize>,
+    #[serde(default,skip_serializing_if="Vec::is_empty")]
     pub extra_tracks: Vec<crate::subtitles::Track>,
     pub copy_video: bool,
     pub smart: bool,
@@ -94,7 +96,7 @@ impl Default for Preset {
     fn default() -> Self {
         Self {
             name: "Стандарт".into(),
-            improve:false,quality_mode:1,auto_cq:false,extra_tracks:vec![],copy_video:false,smart:false, audio_plan:None,fx: Default::default(),cuts: vec![],
+            improve:false,quality_mode:1,auto_cq:false,excluded_subs:vec![],extra_tracks:vec![],copy_video:false,smart:false, audio_plan:None,fx: Default::default(),cuts: vec![],
             subtitles: Default::default(), track: None,
             codec: "hevc_nvenc".into(),
             cq: 23,
