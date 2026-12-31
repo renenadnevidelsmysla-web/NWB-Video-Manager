@@ -1,6 +1,8 @@
-# NWB Video Manager 12.0.4 — User guide
+# NWB Video Manager 12.0.5 — User guide
 
-## New in 12.0.4
+Import individual unencrypted VOB files or a VIDEO_TS folder. DVD parts are separate clips. Use Editing to join them. Folder scans check DAT files for MPEG or CDXA headers. The first probe of a stream without duration metadata may read the entire file.
+
+## New in 12.0.5
 
 If no probe meets the SSIM target, automatic mode keeps the preset and selects the probe with the best worst-scene score. Check the estimated size before exporting.
 
@@ -138,7 +140,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v12.0.4/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v12.0.5/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

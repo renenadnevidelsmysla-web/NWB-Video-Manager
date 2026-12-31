@@ -17,7 +17,15 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 
-pub(crate) const VIDEO_EXTENSIONS: &[&str] = &["mp4", "mkv", "mov", "avi", "m4v", "webm", "ts", "mxf", "flv", "wmv","mpg","mpeg","mpe","mts","m2ts","m2v","vob","3gp","3g2","ogv","asf","divx","f4v","rm","rmvb","dv","mjpeg","mjpg","h264","h265","hevc","av1","ivf","m2t","m1v","mod","tod","y4m","wtv","mkv3d"];
+pub(crate) const VIDEO_EXTENSIONS: &[&str] = &[
+    "mp4","mkv","mov","avi","m4v","webm","ts","mxf","flv","wmv","mpg","mpeg","mpe",
+    "mts","m2ts","m2v","vob","3gp","3g2","ogv","asf","divx","f4v","rm","rmvb","dv",
+    "mjpeg","mjpg","h264","h265","hevc","av1","ivf","m2t","m1v","mod","tod","y4m","wtv","mkv3d",
+    "vro","m2p","m2ps","mpv","mpv2","mpeg1","mpeg2","m2tp",
+    "dat","evo",
+    "trp","tp","tts","dvr-ms","dif","dvx","xvid","qt","hdmov","3gpp","3gpp2","3gp2",
+    "ogm","ogx","rv","rmv","fli","flc","bik","smk","nuv","amv","h261","h263","264","265",
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum MainTab { Convert, Audio, Subtitles, Edit, Compare, Queue, Stats }

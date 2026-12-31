@@ -97,6 +97,15 @@ pub mod snapshot {
     }
 }
 pub type Imports = Vec<(PathBuf, Option<PathBuf>)>;
+// DAT also names unrelated application data. Only auto-import MPEG packs or CDXA.
+fn video_dat(path: &Path) -> bool {
+    use std::io::Read;
+    let mut head = [0; 12];
+    fs::File::open(path).and_then(|mut f| f.read_exact(&mut head)).is_ok()
+        && (head.starts_with(&[0,0,1,0xba]) ||
+            (head.starts_with(b"RIFF") && &head[8..] == b"CDXA"))
+}
+
 pub fn scan(paths: Vec<PathBuf>, allowed: &[&str]) -> (Imports, usize) {
     let mut items = vec![];
     let mut failed = 0;
@@ -141,7 +150,8 @@ pub fn scan(paths: Vec<PathBuf>, allowed: &[&str]) -> (Imports, usize) {
                     && path
                         .extension()
                         .and_then(|e| e.to_str())
-                        .is_some_and(|e| allowed.iter().any(|a| e.eq_ignore_ascii_case(a)))
+                        .is_some_and(|e| allowed.iter().any(|a| e.eq_ignore_ascii_case(a))
+                            && (!e.eq_ignore_ascii_case("dat") || video_dat(&path)))
                 {
                     items.push((path, Some(root.clone())));
                 }
@@ -408,6 +418,19 @@ pub fn shell(path: &Path, play: bool) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn dvd_and_legacy_scan() {
+        let dir=tempfile::tempdir().unwrap();
+        let sub=dir.path().join("VIDEO_TS");
+        fs::create_dir(&sub).unwrap();
+        for name in ["VTS_01_1.VOB","clip.VrO","test.3GPP","a.QT","a.DIF","settings.dat","VIDEO_TS.IFO"] {
+            fs::write(sub.join(name),b"some other data").unwrap();
+        }
+        fs::write(sub.join("AVSEQ01.DAT"),b"RIFF1234CDXA").unwrap();
+        let (files,n)=scan(vec![dir.path().to_owned()],crate::app::VIDEO_EXTENSIONS);
+        assert_eq!((files.len(),n),(6,0));
+        assert!(files.iter().all(|(p,_)| !p.ends_with("settings.dat")));
+    }
     #[test]
     fn nested_inputs_and_paths() {
         let dir = tempfile::tempdir().unwrap();

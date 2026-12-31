@@ -415,7 +415,7 @@ impl Studio {
             ui.strong(crate::settings::text("Объединение"));
             if ui.button(crate::settings::text("Добавить ролики после основного")).clicked()
                 && let Some(paths) = rfd::FileDialog::new()
-                    .add_filter(crate::settings::text("Видео"), &["mp4", "mkv", "mov", "webm", "avi", "m4v", "ts"])
+                    .add_filter(crate::settings::text("Видео"), crate::app::VIDEO_EXTENSIONS)
                     .pick_files()
             {
                 self.fx.join.extend(paths);

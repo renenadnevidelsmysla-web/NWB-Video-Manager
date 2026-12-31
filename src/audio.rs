@@ -238,10 +238,9 @@ impl Panel {
                 && let Some(paths) = rfd::FileDialog::new()
                     .add_filter(
                         crate::settings::text("Аудио и видео"),
-                        &[
-                            "aac", "mp3", "wav", "flac", "opus", "ogg", "m4a", "mka", "ac3",
-                            "eac3", "dts", "mkv", "mp4", "mov", "webm",
-                        ],
+                        &[&["aac", "mp3", "wav", "flac", "opus", "ogg", "m4a", "mka", "ac3",
+                            "eac3", "dts", "mp2", "wma", "aiff", "aif"][..],
+                            crate::app::VIDEO_EXTENSIONS].concat(),
                     )
                     .pick_files()
             {

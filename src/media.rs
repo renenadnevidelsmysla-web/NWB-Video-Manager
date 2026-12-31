@@ -244,6 +244,47 @@ fn parse_rate(value: Option<&str>, fallback: f64) -> f64 {
     }
 }
 
+fn count_source_frames(path:&Path,ffprobe:&Path,cancel:Option<&AtomicBool>)->Result<u64>{
+    use std::{collections::VecDeque,sync::Mutex,time::SystemTime};
+    type Entry=(PathBuf,PathBuf,u64,SystemTime,u64);
+    static RECENT: Mutex<VecDeque<Entry>>=Mutex::new(VecDeque::new());
+    let meta=fs::metadata(path)?;
+    let modified=meta.modified().ok();
+    if let Some(time)=modified && let Ok(cache)=RECENT.lock()
+        && let Some(entry)=cache.iter().find(|e|e.0==path && e.1==ffprobe && e.2==meta.len() && e.3==time){
+        return Ok(entry.4);
+    }
+    let counted=output_interruptible(hidden_command(ffprobe)
+        .args(["-v","error","-select_streams","V:0","-count_frames",
+            "-show_entries","stream=nb_read_frames","-of","json"]).arg(path),cancel)?;
+    if !counted.status.success(){return Ok(0);}
+    let info: Value=serde_json::from_slice(&counted.stdout)?;
+    let frames=json_u64(info["streams"][0].get("nb_read_frames"),0);
+    if frames>0 && let Some(time)=modified && let Ok(mut cache)=RECENT.lock(){
+        if cache.len()>=128 {cache.pop_front();}
+        cache.push_back((path.into(),ffprobe.into(),meta.len(),time,frames));
+    }
+    Ok(frames)
+}
+
+fn source_rate(video: &Value) -> f64 {
+    let rate=|key:&str|parse_rate(video[key].as_str(),0.);
+    let nominal=rate("r_frame_rate");
+    let avg=rate("avg_frame_rate");
+    // Some DV demuxers report the time base (e.g. 60000) as the frame rate.
+    if nominal.is_finite() && nominal>0. && (avg<=0. || !avg.is_finite()
+        || (video["codec_name"]=="dvvideo" && avg>nominal*10.)) {
+        nominal
+    } else if avg.is_finite() && avg>0. { avg } else { 30. }
+}
+
+#[test]
+fn legacy_rates() {
+    assert_eq!(source_rate(&serde_json::json!({"avg_frame_rate":"0/0","r_frame_rate":"25/1"})),25.);
+    assert_eq!(source_rate(&serde_json::json!({"codec_name":"dvvideo","avg_frame_rate":"60000/1","r_frame_rate":"25/1"})),25.);
+    assert_eq!(source_rate(&serde_json::json!({"avg_frame_rate":"25/1","r_frame_rate":"50/1"})),25.);
+}
+
 fn json_u64(v: Option<&Value>, fallback: u64) -> u64 {
     v.and_then(|x| x.as_str().and_then(|s| s.parse().ok()).or_else(|| x.as_u64()).or_else(|| x.as_f64().map(|n| n as u64))).unwrap_or(fallback)
 }
@@ -281,7 +322,7 @@ pub(crate) fn probe_media_interruptible(path: &Path, ffprobe: &Path, cancel: Opt
         .args([
             "-v", "error",
             "-show_entries",
-            "chapter=start_time,end_time:chapter_tags=title:format=duration,bit_rate:stream=duration,index,codec_type,codec_name,channels,channel_layout,sample_rate,bit_rate,width,height,avg_frame_rate,r_frame_rate,pix_fmt,color_range,color_space,color_transfer,color_primaries,chroma_location,profile,bits_per_raw_sample,sample_aspect_ratio:stream_tags=language,title,handler_name,rotate,DURATION,BPS,BPS-eng:stream_side_data=rotation:stream_disposition=attached_pic",
+            "chapter=start_time,end_time:chapter_tags=title:format=duration,bit_rate:stream=duration,nb_frames,index,codec_type,codec_name,channels,channel_layout,sample_rate,bit_rate,width,height,avg_frame_rate,r_frame_rate,pix_fmt,color_range,color_space,color_transfer,color_primaries,chroma_location,profile,bits_per_raw_sample,sample_aspect_ratio:stream_tags=language,title,handler_name,rotate,DURATION,BPS,BPS-eng:stream_side_data=rotation:stream_disposition=attached_pic",
             "-of", "json",
         ])
         .arg(path), cancel)
@@ -320,8 +361,21 @@ pub(crate) fn probe_media_interruptible(path: &Path, ffprobe: &Path, cancel: Opt
     }
     let width = json_u64(video.get("width"), 1920).max(1) as u32;
     let height = json_u64(video.get("height"), 1080).max(1) as u32;
-    let fps = parse_rate(video.get("avg_frame_rate").and_then(Value::as_str)
-        .or_else(|| video.get("r_frame_rate").and_then(Value::as_str)), 30.0);
+    let fps = source_rate(video);
+    let mut duration=duration;
+    let mut video_duration=video_duration;
+    if !duration.is_finite() || duration<=0. {
+        duration=video_duration;
+        if !duration.is_finite() || duration<=0. {
+            // Headerless video streams often have neither timestamps nor a frame count.
+            let mut frames=json_u64(video.get("nb_frames"),0);
+            if frames==0 {
+                frames=count_source_frames(path,ffprobe,cancel)?;
+            }
+            video_duration=frames as f64/fps;
+            duration=video_duration;
+        }
+    }
     if !duration.is_finite() || duration <= 0.0 {
         bail!("{}",crate::local_format!("Не удалось определить длительность видео: {}","{nwb_part0} {}",[nwb_part0="Unknown video duration:"], path.display()));
     }
@@ -1735,6 +1789,23 @@ mod geometry_tests {
         let ffmpeg = find_ffmpeg().expect("ffmpeg required");
         let ffprobe = find_ffprobe(Some(&ffmpeg)).expect("ffprobe required");
         let temp = tempfile::tempdir().unwrap();
+        if let Some(root)=std::env::var_os("NWB_LEGACY_INPUTS") {
+            let (inputs,errors)=crate::batch::scan(vec![root.into()],crate::app::VIDEO_EXTENSIONS);
+            assert_eq!((inputs.len(),errors),(14,0));
+            for (i,(path,_)) in inputs.iter().enumerate() {
+                eprintln!("Testing {}",path.display());
+                let preset=Preset::default();
+                let timeline=Timeline::new(path,&preset,&ffprobe,None).unwrap();
+                assert!((timeline.main.fps-25.).abs()<0.1,"{}",path.display());
+                assert!((timeline.main.video_duration-1.).abs()<0.2,"{}",path.display());
+                let dest=temp.path().join(format!("legacy{i}.mp4"));
+                let (args,_)=build_timeline_command(&ffmpeg,path,&preset,&dest,temp.path(),&timeline,None,None).unwrap();
+                run(hidden_command(&ffmpeg).args(cpu_args(args)));
+                let result=probe_media(&dest,&ffprobe).unwrap();
+                assert!((result.video_duration-1.).abs()<0.2,"{}",path.display());
+                assert_eq!(result.audio_streams.len(),timeline.main.audio_streams.len());
+            }
+        }
         let main = temp.path().join("main.mp4");
         let outro = temp.path().join("outro.mp4");
         run(hidden_command(&ffmpeg).args(["-y", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=180x320:rate=10",
