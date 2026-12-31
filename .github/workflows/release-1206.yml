@@ -1,0 +1,125 @@
+name: NWB 12.0.6
+on:
+  push:
+    branches: ['release/12.0.6']
+  workflow_dispatch:
+concurrency:
+  group: nwb-1206-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          cargo +1.95.0 build --release --locked
+          if ($LASTEXITCODE) { exit 1 }
+          Invoke-WebRequest "https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/download/v6.2.3/NWB_VIDEO_6_2_3_Portable_x64.zip" -OutFile old.zip
+          if ((Get-FileHash old.zip).Hash -ne '3a814b75d1be58b5b0cac50c488979bd913658b77edc6bfe5c9afa55f9eb0d35') { throw 'Portable hash mismatch' }
+          Expand-Archive old.zip old
+          $dir = (Get-ChildItem old -Recurse -Filter ffmpeg.exe | Select-Object -First 1).DirectoryName
+          if (!(Test-Path "$dir/nwb-video.exe")) { throw "Missing application" }
+          Copy-Item target/release/nwb-video.exe "$dir/nwb-video.exe" -Force
+          & "$dir/ffmpeg.exe" -version
+          if ($LASTEXITCODE) { exit 1 }
+          if (!(Get-Command makensis -ErrorAction SilentlyContinue)) {
+            if (!(Test-Path 'C:\Program Files (x86)\NSIS\makensis.exe')) { choco install nsis -y }
+            $env:PATH += ';C:\Program Files (x86)\NSIS'
+          }
+          python packaging/windows.py "$dir"
+          if ($LASTEXITCODE) { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          if-no-files-found: error
+          path: |
+            packaging/NWB_VIDEO_12_0_6_*.zip
+            packaging/NWB_VIDEO_12_0_6_*.exe
+  package:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch and verify the Linux runtime
+        timeout-minutes: 4
+        run: |
+          file=NWB_VIDEO_6_2_3_Linux_x86_64.tar.gz
+          curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 3 "https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases/download/v6.2.3/$file" -o old.tgz
+          echo "be17f76dcc3efc81c239597ef442bc1f6fa8acd7e7fe82a805ab59da832a64bb  old.tgz" | sha256sum -c -
+          mkdir -p old target/release
+          tar xzf old.tgz -C old --strip-components=1
+          mv old/runtime .
+      - name: Install Linux build dependencies
+        timeout-minutes: 6
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libwayland-dev libffi-dev ffmpeg fonts-dejavu-core
+          rustup toolchain install 1.95.0 --profile minimal
+      - name: Run the Rust test suite
+        timeout-minutes: 8
+        run: |
+          cargo +1.95.0 test --locked --features eframe/x11
+          cargo +1.95.0 test --locked --features eframe/x11 -- --ignored quick_applies_optimal_cq_without_resizing quick_matches_full_search_on_two_windows
+      - name: Build the Linux release
+        timeout-minutes: 10
+        run: |
+          cargo +1.95.0 build --locked --release --features eframe/x11
+      - name: Fetch and verify extended FFmpeg
+        timeout-minutes: 5
+        run: |
+          curl -fsSL --connect-timeout 15 --speed-limit 1024 --speed-time 30 --retry 3 https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-28-13-27/ffmpeg-N-131011-gd65878e7c9-linux64-gpl.tar.xz -o pack.tar.xz
+          NWB_PACK="$PWD/pack.tar.xz" cargo +1.95.0 test --locked --features eframe/x11 -- --ignored verify_unpack
+          mkdir extended
+          tar xf pack.tar.xz --strip-components=2 -C extended --wildcards '*/bin/ffmpeg' '*/bin/ffprobe'
+      - name: Test encoding and media processing
+        timeout-minutes: 5
+        run: |
+          PATH="$PWD/extended:$PATH" cargo +1.95.0 test --locked --features eframe/x11 -- --ignored embedded_roundtrip smart:: delete_only_after_decodable_export automatic_search preserve_nominal_thirty quick_applies_optimal_cq_without_resizing subtitle_opacity_frames
+      - name: Package and check Linux installation
+        timeout-minutes: 3
+        run: |
+          bash packaging/package-linux.sh
+      - name: Check bundled FFmpeg and queue
+        timeout-minutes: 4
+        run: |
+          export NWB_LEGACY_INPUTS="$RUNNER_TEMP/legacy"
+          bash scripts/legacy-samples.sh "$NWB_LEGACY_INPUTS"
+          export PATH="$PWD/NWB_VIDEO_12_0_6_Linux_x86_64:$PATH"
+          timeout -k 10 180 cargo +1.95.0 test --locked --features eframe/x11 -- --ignored ffmpeg_v4_timeline_samples_smoke embedded_roundtrip loopback_agrees_with_mp4_probe preview_tracks_and_limiter preview_native_rates player_smoke compare_smoke bars_wave finish_current_leaves_rest_pending
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: NWB_VIDEO_12_0_6_Linux_x86_64.tar.gz
+  publish:
+    needs: [windows, package]
+    if: github.ref == 'refs/heads/release/12.0.6'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view v12.0.6 >/dev/null 2>&1; then
+            echo "Version 12.0.6 has already been published."
+            exit 0
+          fi
+          cd dist
+          sha256sum NWB_VIDEO_12_0_6_{Linux_x86_64.tar.gz,Setup_x64.exe,Portable_x64.zip} > NWB_VIDEO_12_0_6_SHA256.txt
+          gh release create v12.0.6 --target "$GITHUB_SHA" --title "NWB Video Manager 12.0.6" --notes-file ../packaging/notes-1206.md NWB_VIDEO_12_0_6_*

@@ -17,6 +17,31 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread;
 
+fn filename_field(ui:&mut egui::Ui, name:&str, text:&mut String) {
+    ui.add(egui::TextEdit::singleline(text).id(egui::Id::new(("filename",name))).desired_width(130.));
+}
+
+#[test]
+fn paste_into_filename_fields() {
+    let ctx=egui::Context::default();
+    let mut prefix=String::new();
+    let mut suffix=String::new();
+    for (field,value) in [("prefix","Ёлки_"),("suffix","_1080p")] {
+        for paste in [false,true] {
+            let mut input=egui::RawInput::default();
+            if paste {input.events.push(egui::Event::Paste(value.to_owned()));}
+            let mut output=ctx.run_ui(input,|ui|{
+                if !paste {ui.memory_mut(|m|m.request_focus(egui::Id::new(("filename",field))));}
+                filename_field(ui,"prefix",&mut prefix);
+                filename_field(ui,"suffix",&mut suffix);
+            });
+            output.textures_delta.clear();
+        }
+    }
+    assert_eq!(prefix,"Ёлки_");
+    assert_eq!(suffix,"_1080p");
+}
+
 pub(crate) const VIDEO_EXTENSIONS: &[&str] = &[
     "mp4","mkv","mov","avi","m4v","webm","ts","mxf","flv","wmv","mpg","mpeg","mpe",
     "mts","m2ts","m2v","vob","3gp","3g2","ogv","asf","divx","f4v","rm","rmvb","dv",
@@ -1237,8 +1262,8 @@ impl NwbVideoApp {
                 }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(crate::settings::text("Имя файла"));
-                    ui.label(crate::settings::text("Префикс")); ui.add(egui::TextEdit::singleline(&mut self.preset.prefix).desired_width(130.0));
-                    ui.label(crate::settings::text("Суффикс")); ui.add(egui::TextEdit::singleline(&mut self.preset.suffix).desired_width(130.0));
+                    ui.label(crate::settings::text("Префикс")); filename_field(ui,"prefix",&mut self.preset.prefix);
+                    ui.label(crate::settings::text("Суффикс")); filename_field(ui,"suffix",&mut self.preset.suffix);
                 });
 
             });

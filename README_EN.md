@@ -1,10 +1,10 @@
-# NWB Video Manager 12.0.5 — User guide
+# NWB Video Manager 12.0.6 — User guide
 
 Import individual unencrypted VOB files or a VIDEO_TS folder. DVD parts are separate clips. Use Editing to join them. Folder scans check DAT files for MPEG or CDXA headers. The first probe of a stream without duration metadata may read the entire file.
 
-## New in 12.0.5
+## New in 12.0.6
 
-If no probe meets the SSIM target, automatic mode keeps the preset and selects the probe with the best worst-scene score. Check the estimated size before exporting.
+If no probe meets the SSIM target, Quality, Optimal and Economy use fallback CQ values of 24, 28 and 32 respectively (30, 36 and 40 for AV1). Manual CQ is unchanged.
 
 - **Quality**, **Optimal** and **Economy** share completed SSIM measurements. Supported FFmpeg builds encode and compare a video sample in one process. If loopback decoding is unavailable, the app automatically uses MP4 samples. Optimal now targets SSIM 0.975.
 - Conversion now estimates size from short samples spread across the timeline. It takes extra samples for variable content or when the output may be close to the original size. The quick estimate can be less accurate. Select **Detailed size estimate** for the longer analysis. Target-size mode and batch savings checks still use detailed sampling.
@@ -18,7 +18,7 @@ If no probe meets the SSIM target, automatic mode keeps the preset and selects t
 
 ## Auto quality
 
-Each sample must meet the SSIM target. A failed first sample skips the second for that CQ. The measured CQ is applied directly. Manual CQ applies to the whole batch. Presets select CQ separately for each video.
+Each sample must meet the SSIM target. A failed first sample skips the second for that CQ. A passing CQ is applied directly. Manual CQ applies to the whole batch. Presets select CQ separately for each video.
 
 Auto quality starts as soon as the selected encoder and source format are ready. Other encoders are checked in the background. CQ is applied before the file size estimate finishes. The quality targets and sample windows stay the same.
 
@@ -140,7 +140,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v12.0.5/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v12.0.6/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 
