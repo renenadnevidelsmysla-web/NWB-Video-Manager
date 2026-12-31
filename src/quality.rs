@@ -517,9 +517,10 @@ fn quality_fallback_checks_both_scenes_and_keeps_profile() {
     auto.key=signature(path,&p);
     auto.rows.push(Row { p:p.clone(),score,estimate:None,pass:false });
     let mut choice=None;
-    let _=egui::Context::default().run_ui(Default::default(),|ui|{
+    let mut output=egui::Context::default().run_ui(Default::default(),|ui|{
         if choice.is_none(){ choice=auto.ui(ui,path,&p,true); }
     });
+    output.textures_delta.clear();
     let chosen=choice.unwrap();
     assert!(chosen.auto_cq && chosen.quality_mode==0 && chosen.cq==6);
     assert!(auto.warnings.contains_key(&signature(path,&p)));
