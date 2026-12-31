@@ -62,13 +62,13 @@ impl Goal {
         }
         Some(if low == 1 && high >= 26 { 26 } else { (low + high) / 2 })
     }
-    fn scenes(self, times: &[f64], mut sample: impl FnMut(usize, f64) -> Result<f64>) -> Result<f64> {
+    fn scenes(self, complete: bool, times: &[f64], mut sample: impl FnMut(usize, f64) -> Result<f64>) -> Result<f64> {
         let mut worst = f64::INFINITY;
         let mut sum = 0.;
         for (index, &fraction) in times.iter().enumerate() {
             let score = sample(index, fraction)?;
             ensure!(score.is_finite(), "Invalid quality measurement");
-            if self.mode <= 2 && !self.pass(score, 0) {
+            if !complete && self.mode <= 2 && !self.pass(score, 0) {
                 return Ok(score);
             }
             worst = worst.min(score);
@@ -83,6 +83,9 @@ impl Goal {
             score >= self.threshold()
         }
     }
+}
+fn improves(previous: Option<(i32, f64)>, cq: i32, score: f64) -> bool {
+    previous.is_none_or(|(q, s)| score > s || (score == s && cq > q))
 }
 struct Row {
     p: Preset,
@@ -99,6 +102,7 @@ pub struct Auto {
     pub open: bool,
     pub status: String,
     pub matched: std::collections::HashMap<String,u8>,
+    pub warnings: std::collections::HashMap<String,String>,
     pub attempted: String,
     quick_requested:bool, quick_running:bool,
     goal: Goal,
@@ -140,7 +144,7 @@ fn measured(key: &(String,u8), compute: impl FnOnce() -> Result<f64>) -> Result<
 pub fn optimal(path:&Path,p:&Preset,stop:&AtomicBool)->Result<u8>{
     let (tx,_)=mpsc::channel();
     let rows=search(path.to_owned(),p.clone(),Goal{mode:p.quality_mode.min(2),..Default::default()},&tx,stop)?;
-    rows.iter().find(|r|r.pass).map(|r|r.p.cq).context(crate::settings::pick("Автоподбор не достиг цели. Укажите CQ вручную.","Auto quality target not reached. Choose CQ manually."))
+    rows.first().map(|r|r.p.cq).context(crate::settings::pick("Автоподбор не достиг цели. Укажите CQ вручную.","Auto quality target not reached. Choose CQ manually."))
 }
 impl Drop for Auto {
     fn drop(&mut self) {
@@ -284,7 +288,18 @@ fn search(
         let mut high = ceiling;
         let mut best = None;
         let mut last = None;
-        while let Some(cq) = goal.next_probe(low, high, best.is_some()) {
+        // A rejected probe may have skipped its second scene. Only revisit
+        // candidates whose first score could still beat the best complete one.
+        let mut rejected: Vec<(i32, f64)> = Vec::new();
+        let mut fallback: Option<(i32, f64)> = None;
+        loop {
+            let (cq, complete) = if let Some(q) = goal.next_probe(low, high, best.is_some()) {
+                (q, false)
+            } else if best.is_none() {
+                let Some((q, bound)) = rejected.pop() else { break };
+                if !improves(fallback, q, bound) { continue; }
+                (q, true)
+            } else { break };
             ensure!(!stop.load(Ordering::Relaxed), crate::settings::text("Подбор отменён"));
             p.cq = cq as u8;
             let _ = tx.send(Event::Status(crate::local_format!("Проверка   {side}p   ·   CQ {cq}","{nwb_part0}   {side}{nwb_part2} {cq}",[nwb_part0="Testing",nwb_part2="p   ·   CQ"])));
@@ -296,7 +311,7 @@ fn search(
                 base.cq = p.cq;
                 base.resolution_mode = p.resolution_mode.clone();
                 let times: &[f64] = if info.video_duration <= 6. { &[0.] } else { &[0.18, 0.68] };
-                score = goal.scenes(times, |index, fraction| {
+                score = goal.scenes(complete, times, |index, fraction| {
                     ensure!(!stop.load(Ordering::Relaxed), crate::settings::text("Подбор отменён"));
                     let mut measure = || -> Result<f64> {
                         let t = fraction * (info.video_duration - 3.).max(0.);
@@ -318,12 +333,20 @@ fn search(
             }
             let pass = goal.pass(score, size.as_ref().map_or(0, |x| x.bytes));
             let value = (p.clone(), score, size);
+            if complete {
+                if improves(fallback, cq, score) {
+                    fallback = Some((cq, score));
+                    last = Some(value);
+                }
+                continue;
+            }
             if pass {
                 best = Some(value);
                 if cq == ceiling && goal.mode != 3 {
                     break;
                 }
             } else {
+                if builtin && original.auto_cq && !goal.resize { rejected.push((cq, score)); }
                 last = Some(value);
             }
             if pass == (goal.mode == 3) {
@@ -441,7 +464,15 @@ impl Auto {
  let recommended=if self.goal.mode==3 {self.rows.iter().position(|v|v.pass)}else{self.rows.iter().enumerate().filter(|(_,r)|r.pass).min_by_key(|(_,r)|r.estimate.as_ref().map(|e|e.bytes)).map(|(i,_)|i)};
  if self.quick_running && !self.busy(){
     self.quick_running=false;
-    if let Some(i)=recommended{
+    if compact && self.rows.len() == 1 && recommended.is_none() {
+        let row = &self.rows[0];
+        automatic = true;
+        apply = Some(row.p.clone());
+        self.status = format!("{} · SSIM {:.4} / {:.3} · CQ {}",
+            crate::settings::pick("Цель не достигнута, выбрана лучшая проба","Target missed, using best sample"),
+            row.score, self.goal.threshold(), row.p.cq);
+        self.warnings.insert(signature(path,p), self.status.clone());
+    } else if let Some(i)=recommended{
         automatic=true;
         apply=Some(self.rows[i].p.clone());
         self.status=format!("{} CQ {}",crate::settings::pick("Авто применило","Auto applied"),self.rows[i].p.cq);
@@ -471,13 +502,36 @@ impl Auto {
     }
 }
 #[test]
+fn quality_fallback_checks_both_scenes_and_keeps_profile() {
+    let goal = Goal { mode: 0, ..Default::default() };
+    let score = goal.scenes(true, &[0.,1.], |i,_| Ok([0.984,0.971][i])).unwrap();
+    assert_eq!(score, 0.971);
+    assert!(improves(Some((1, score)), 6, 0.981));
+    assert!(!improves(Some((6, 0.981)), 1, 0.981));
+    let p = Preset { auto_cq:true, quality_mode:0, cq:6, ..Default::default() };
+    let path = Path::new("quality.mp4");
+    let mut auto = Auto::default();
+    auto.quick(0);
+    auto.quick_requested=false;
+    auto.quick_running=true;
+    auto.key=signature(path,&p);
+    auto.rows.push(Row { p:p.clone(),score,estimate:None,pass:false });
+    let mut choice=None;
+    let _=egui::Context::default().run_ui(Default::default(),|ui|{
+        if choice.is_none(){ choice=auto.ui(ui,path,&p,true); }
+    });
+    let chosen=choice.unwrap();
+    assert!(chosen.auto_cq && chosen.quality_mode==0 && chosen.cq==6);
+    assert!(auto.warnings.contains_key(&signature(path,&p)));
+}
+#[test]
 fn scene_thresholds_and_search_bounds() -> Result<()> {
     let goal = Goal::default();
     let scores = [0.990, 0.960];
-    assert_eq!(goal.scenes(&[0.,1.], |i,_| Ok(scores[i]))?, 0.960);
-    assert_eq!(goal.scenes(&[0.,1.], |i,_| { assert_eq!(i,0); Ok(0.960) })?, 0.960);
+    assert_eq!(goal.scenes(false, &[0.,1.], |i,_| Ok(scores[i]))?, 0.960);
+    assert_eq!(goal.scenes(false, &[0.,1.], |i,_| { assert_eq!(i,0); Ok(0.960) })?, 0.960);
     let custom = Goal { mode: 4, ..goal };
-    assert!((custom.scenes(&[0.,1.], |i,_| Ok(scores[i]))? - 0.975).abs() < 1e-8);
+    assert!((custom.scenes(false, &[0.,1.], |i,_| Ok(scores[i]))? - 0.975).abs() < 1e-8);
     for mode in 0..=5 {
         let g = Goal { mode, ..goal };
         for codec in crate::hardware::CODECS {

@@ -1,6 +1,8 @@
-# NWB Video Manager 12.0.1 — User guide
+# NWB Video Manager 12.0.2 — User guide
 
-## New in 12.0.1
+## New in 12.0.2
+
+If no probe meets the SSIM target, automatic mode keeps the preset and selects the probe with the best worst-scene score. Check the estimated size before exporting.
 
 - **Quality**, **Optimal** and **Economy** share completed SSIM measurements. Supported FFmpeg builds encode and compare a video sample in one process. If loopback decoding is unavailable, the app automatically uses MP4 samples. Optimal now targets SSIM 0.975.
 - Conversion now estimates size from short samples spread across the timeline. It takes extra samples for variable content or when the output may be close to the original size. The quick estimate can be less accurate. Select **Detailed size estimate** for the longer analysis. Target-size mode and batch savings checks still use detailed sampling.
@@ -136,7 +138,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v12.0.1/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v12.0.2/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

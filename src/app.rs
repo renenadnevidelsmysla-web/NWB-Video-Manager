@@ -314,7 +314,7 @@ impl NwbVideoApp {
         if added==0{self.status=crate::settings::text("Новых видео не найдено").into();}
         if added > 0 {
             self.depth_refresh=true;
-            self.auto.matched.clear();self.auto.close();
+            self.auto.warnings.clear();self.auto.matched.clear();self.auto.close();
             if self.preset.auto_cq && !self.preset.copy_video && self.worker.is_none(){
                 self.compare.suspend();self.tab=MainTab::Convert;
             }
@@ -869,6 +869,8 @@ impl NwbVideoApp {
             if let Some(&cq)=self.auto.matched.get(&sig){
                 self.preset.cq=cq;
                 self.invalidate_estimate();
+                self.auto.status=self.auto.warnings.get(&sig).cloned().unwrap_or_default();
+                self.auto.open=!self.auto.status.is_empty();
                 self.auto.attempted=sig;
                 return;
             }
@@ -881,7 +883,8 @@ impl NwbVideoApp {
         }
         if !self.auto.open{return;}
         if self.preset.auto_cq && !self.auto.busy() && self.auto.matched.contains_key(&sig) {
-            if !self.auto.status.is_empty() { ui.label(&self.auto.status); }
+            if let Some(msg)=self.auto.warnings.get(&sig) { ui.colored_label(crate::palette::warning(),msg); }
+            else if !self.auto.status.is_empty() { ui.label(&self.auto.status); }
             return;
         }
         let mut p=self.preset.clone();
@@ -1024,6 +1027,7 @@ impl NwbVideoApp {
                                 self.recent_sizes.clear();
                                 if self.preset.auto_cq && let Some(path)=self.input_paths.get(self.active){
                                     crate::quality::reset_scores();
+                                    self.auto.warnings.remove(&crate::quality::signature(path,&self.preset));
                                     self.auto.matched.remove(&crate::quality::signature(path,&self.preset));
                                     self.auto.close();
                                 }
