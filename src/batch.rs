@@ -302,6 +302,57 @@ impl Record {
                 .is_some_and(|m| m.is_file() && m.len() == self.bytes)
     }
 }
+#[cfg(any(windows, test))]
+fn shell_name(units: impl Iterator<Item = u16>) -> Vec<u16> {
+    units.map(|u| if u == b'/' as u16 { b'\x5c' as u16 } else { u })
+        .chain([0]).collect()
+}
+
+#[test]
+fn shell_paths_preserve_unicode_and_unc() {
+    for (input, expected) in [
+        (r"D:/DOWNLOADS\Ёлки_1.mp4", r"D:\DOWNLOADS\Ёлки_1.mp4"),
+        (r"//server/share/My Videos/Ёлки, 2.mp4", r"\\server\share\My Videos\Ёлки, 2.mp4"),
+    ] {
+        assert_eq!(shell_name(input.encode_utf16()), expected.encode_utf16().chain([0]).collect::<Vec<_>>());
+    }
+}
+
+#[cfg(windows)]
+fn select_file(file: &[u16]) -> anyhow::Result<()> {
+    use std::{ffi::c_void, ptr};
+    #[link(name = "ole32")]
+    unsafe extern "system" {
+        fn CoInitializeEx(reserved: *mut c_void, flags: u32) -> i32;
+        fn CoUninitialize();
+        fn CoTaskMemFree(p: *mut c_void);
+    }
+    #[link(name = "shell32")]
+    unsafe extern "system" {
+        fn SHParseDisplayName(name: *const u16, ctx: *mut c_void, item: *mut *mut c_void,
+                              attrs: u32, result: *mut u32) -> i32;
+        fn SHOpenFolderAndSelectItems(item: *const c_void, count: u32,
+                                      children: *const *const c_void, flags: u32) -> i32;
+    }
+    // With zero children the shell selects the item described by the absolute PIDL.
+    // RPC_E_CHANGED_MODE means the UI thread already has another COM apartment.
+    let hr = unsafe {
+        let init = CoInitializeEx(ptr::null_mut(), 2);
+        anyhow::ensure!(init >= 0 || init as u32 == 0x80010106, "COM: 0x{init:08X}");
+        let mut item = ptr::null_mut();
+        let mut hr = SHParseDisplayName(file.as_ptr(), ptr::null_mut(), &mut item, 0, ptr::null_mut());
+        if hr >= 0 {
+            hr = SHOpenFolderAndSelectItems(item, 0, ptr::null(), 0);
+            CoTaskMemFree(item);
+        }
+        if init >= 0 { CoUninitialize(); }
+        hr
+    };
+    anyhow::ensure!(hr >= 0, "{} (0x{hr:08X})", crate::settings::pick(
+        "Не удалось выделить файл в Проводнике", "Could not select file in Explorer"));
+    Ok(())
+}
+
 pub fn shell(path: &Path, play: bool) -> anyhow::Result<()> {
     anyhow::ensure!(path.is_file(), "{}",crate::local_format!("Файл недоступен: {}","{nwb_part0} {}",[nwb_part0="File unavailable:"], path.display()));
     anyhow::ensure!(
@@ -316,7 +367,9 @@ pub fn shell(path: &Path, play: bool) -> anyhow::Result<()> {
     );
     #[cfg(windows)]
     {
-        use std::os::windows::{ffi::OsStrExt, process::CommandExt};
+        use std::os::windows::ffi::OsStrExt;
+        let absolute = std::path::absolute(path)?;
+        let file = shell_name(absolute.as_os_str().encode_wide());
         if play {
             #[link(name = "shell32")]
             unsafe extern "system" {
@@ -329,16 +382,14 @@ pub fn shell(path: &Path, play: bool) -> anyhow::Result<()> {
                     show: i32,
                 ) -> isize;
             }
-            let file: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+
             let null = std::ptr::null();
             anyhow::ensure!(
                 unsafe { ShellExecuteW(0, null, file.as_ptr(), null, null, 1) } > 32,
                 crate::settings::text("Не удалось открыть видео")
             );
         } else {
-            let mut cmd = std::process::Command::new("explorer.exe");
-            cmd.raw_arg(format!("/select,\"{}\"", path.display()))
-                .spawn()?;
+            select_file(&file)?;
         }
     }
     #[cfg(not(windows))]

@@ -944,6 +944,34 @@ impl NwbVideoApp {
                             if crate::interface::remove_icon(ui,rect,ui.scope_id().with(("remove-input",&path)),self.preview_picker.is_none()){remove_input=Some(path.clone());}
                             ui.add(egui::Button::selectable(selected,title).truncate()).on_hover_text(path.display().to_string())
                         }).inner;
+                        let mut play=response.double_clicked_by(egui::PointerButton::Primary);
+                        let mut reveal=None;
+                        response.context_menu(|ui|{
+                            if ui.button(crate::settings::text("Показать исходный файл")).clicked(){
+                                reveal=Some(&path); ui.close();
+                            }
+                            let outputs:Vec<_>=self.queue.iter().rev()
+                                .filter(|t|t.source==path).filter_map(|t|t.output.as_ref()).collect();
+                            let label=crate::settings::text("Показать итоговый файл");
+                            if outputs.len()>1 {
+                                ui.menu_button(label,|ui|{
+                                    for out in outputs {
+                                        if ui.button(out.display().to_string()).clicked(){
+                                            reveal=Some(out); ui.close();
+                                        }
+                                    }
+                                });
+                            } else if ui.add_enabled(!outputs.is_empty(),egui::Button::new(label)).clicked(){
+                                reveal=outputs.first().copied(); ui.close();
+                            }
+                            if ui.button(crate::settings::text("Воспроизвести")).clicked(){
+                                play=true; ui.close();
+                            }
+                        });
+                        if play { reveal=Some(&path); }
+                        if let Some(file)=reveal && let Err(e)=crate::batch::shell(file,play){
+                            self.status=e.to_string();
+                        }
                         if response.clicked() {
                             self.activate(index);
                             if ui.input(|i| i.modifiers.ctrl) {
