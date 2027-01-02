@@ -1,6 +1,6 @@
-# NWB Video Manager 12.1.0 — User guide
+# NWB Video Manager 12.1.1 — User guide
 
-## Output formats in 12.1.0
+## Output formats in 12.1.1
 
 Choose **MP4**, **GIF** or **MKV** above the codec on the Conversion tab. MP4 stays the default for existing projects and queues. The output folder now sits below encoder complexity. The resolution list adds **576p** and **360p**.
 
@@ -150,7 +150,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v12.1.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v12.1.1/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

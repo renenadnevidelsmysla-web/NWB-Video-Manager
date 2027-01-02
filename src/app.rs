@@ -1148,7 +1148,7 @@ impl NwbVideoApp {
                         ui.end_row();
                     }
                     ui.colored_label(crate::palette::ink(), crate::settings::text("Разрешение"));
-                    let source_label=if animated {crate::settings::pick("До 720p","Up to 720p")}else{crate::settings::text("Как в источнике")};
+                    let source_label=if animated {crate::settings::pick("Как в исходнике","Same as source")}else{crate::settings::text("Как в источнике")};
                     let selected=if self.preset.resolution_mode=="source" {source_label}else{resolution_label(&self.preset.resolution_mode)};
                     egui::ComboBox::from_id_salt("resolution").selected_text(selected).show_ui(ui, |ui| {
                         for (key, label) in [("source", source_label), ("2160p", "2160p (4K)"), ("1440p", "1440p (2K)"), ("1080p", "1080p (Full HD)"), ("720p", "720p (HD)"), ("576p","576p"), ("480p","480p"), ("360p","360p"), ("custom", crate::settings::text("Пользовательское"))] {

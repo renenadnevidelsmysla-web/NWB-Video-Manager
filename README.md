@@ -2,7 +2,7 @@
 <img src="assets/icons/heart.png" width="92" height="92" alt="">
 <h1>NWB Video Manager</h1>
 <p><strong>GPU-accelerated video compression, editing, audio tracks, and subtitles</strong></p>
-<p>12.1.0 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (beta) &nbsp; · &nbsp; Rust + FFmpeg</p>
+<p>12.1.1 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (beta) &nbsp; · &nbsp; Rust + FFmpeg</p>
 <p>
 <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases"><strong>Download the application</strong></a>
 &nbsp; · &nbsp; <a href="#start">Quick Start</a>
@@ -15,7 +15,7 @@
 
 **NWB Video Manager** helps you compress any number of videos at your preferred quality level, prepare gaming clips, or add audio tracks and subtitles to movies. Before processing, you can compare different quality settings using a sample clip. If you are only changing the audio or adding toggleable subtitles, the original video can be preserved without re-encoding.
 
-## Output formats in 12.1.0
+## Output formats in 12.1.1
 
 Choose **MP4**, **GIF** or **MKV** above the codec on the Conversion tab. MP4 stays the default for existing projects and queues. The output folder now sits below encoder complexity. The resolution list adds **576p** and **360p**.
 

@@ -2,7 +2,7 @@
   <img src="assets/icons/heart.png" width="92" height="92" alt="">
   <h1>NWB Video Manager</h1>
   <p><strong>Сжатие видео на GPU, монтаж, аудиодорожки и субтитры</strong></p>
-  <p>12.1.0 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (бета) &nbsp; · &nbsp; Rust + FFmpeg</p>
+  <p>12.1.1 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (бета) &nbsp; · &nbsp; Rust + FFmpeg</p>
   <p>
     <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases"><strong>Скачать программу</strong></a>
     &nbsp; · &nbsp; <a href="README.md#start">Быстрый старт</a>
@@ -13,7 +13,7 @@
 
 ---
 
-## Форматы экспорта в 12.1.0
+## Форматы экспорта в 12.1.1
 
 Выберите **MP4**, **GIF** или **MKV** над кодеком во вкладке «Конвертация». В старых проектах и очередях сохранится MP4. Выбор папки теперь находится сразу под сложностью кодирования. В список разрешений добавлены **576p** и **360p**.
 
