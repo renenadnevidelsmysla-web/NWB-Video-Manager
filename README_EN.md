@@ -1,18 +1,28 @@
-# NWB Video Manager 12.0.6 — User guide
+# NWB Video Manager 12.1.0 — User guide
+
+## Output formats in 12.1.0
+
+Choose **MP4**, **GIF** or **MKV** above the codec on the Conversion tab. MP4 stays the default for existing projects and queues. The output folder now sits below encoder complexity. The resolution list adds **576p** and **360p**.
+
+- **MP4 and MKV** support video encoding, stream copy, audio processing and text subtitles. Selectable text tracks use mov_text in MP4 and ASS in MKV.
+- **GIF → Compact** saves a silent H.265 video in an `.mp4` file. CQ ranges from 28 to 51, with Optimal and Economy available. The destination service decides whether it accepts HEVC and loops the clip.
+- **GIF → Animated GIF** creates a looping `.gif` image on the CPU, up to 50 fps. It streams frames directly, merges identical frames and stores changed regions. No HEVC encoder or CQ setting is needed.
+
+Both animation modes cap the shorter side at 720 pixels, preserve proportions and skip audio and subtitles. The original stays on disk. Switch back to MP4 or MKV to use your tracks again.
 
 Import individual unencrypted VOB files or a VIDEO_TS folder. DVD parts are separate clips. Use Editing to join them. Folder scans check DAT files for MPEG or CDXA headers. The first probe of a stream without duration metadata may read the entire file.
 
-## New in 12.0.6
+## Quality and size estimates
 
 If no probe meets the SSIM target, Quality, Optimal and Economy use fallback CQ values of 24, 28 and 32 respectively (30, 36 and 40 for AV1). Manual CQ is unchanged.
 
-- **Quality**, **Optimal** and **Economy** share completed SSIM measurements. Supported FFmpeg builds encode and compare a video sample in one process. If loopback decoding is unavailable, the app automatically uses MP4 samples. Optimal now targets SSIM 0.975.
+- **Quality**, **Optimal** and **Economy** share completed SSIM measurements. Supported FFmpeg builds encode and compare a video sample in one process. If loopback decoding is unavailable, the app automatically uses temporary samples. Optimal now targets SSIM 0.975.
 - Conversion now estimates size from short samples spread across the timeline. It takes extra samples for variable content or when the output may be close to the original size. The quick estimate can be less accurate. Select **Detailed size estimate** for the longer analysis. Target-size mode and batch savings checks still use detailed sampling.
 - Recent estimates are reused within the session. **Recalculate** requests fresh measurements. Changing the preset while a size estimate runs no longer waits for FFmpeg to exit on the UI thread.
 
 ## Queue and playback
 
-- After an interrupted run, **Resume queue** skips completed jobs and restarts the unfinished file from the beginning with its saved settings. **Review queue** lets you inspect the list first. A partial MP4 is never used as a finished export.
+- After an interrupted run, **Resume queue** skips completed jobs and restarts the unfinished file from the beginning with its saved settings. **Review queue** lets you inspect the list first. A partial file is never used as a finished export.
 - Closing the window during processing asks whether to keep working or stop and save the queue. **Clear all** removes all queued rows after confirmation, including filtered rows. Files and history stay intact.
 - Preview now follows the source frame rate instead of 25 fps. Variable frame rate clips use their average rate. Preview dimensions follow the player area, audio timing is independent of video frames, and late preview frames may be skipped. Export settings are unaffected.
 
@@ -64,7 +74,7 @@ The first time you select AV1, read the compatibility warning. After five second
 
 ### Keep the original video stream
 
-Enable **Copy video** before queuing the job. Add a voice-over and choose audio tracks under **Audio**. For selectable text, use **Soft subtitles · MP4**. The resulting MP4 retains the main video stream and compatible text subtitles. External and processed audio is encoded to AAC.
+Enable **Copy video** before queuing the job. Add a voice-over and choose audio tracks under **Audio**. For selectable text, use **Soft subtitles**. The resulting MP4 or MKV retains the main video stream and compatible text subtitles. External and processed audio is encoded to AAC.
 
 Clear **Copy video** to apply video effects, burn in subtitles, add intros, outros or watermarks, or compress the video. Size-based batch compression and source deletion do not apply in copy mode.
 
@@ -117,7 +127,7 @@ Compatible unedited internal audio can be copied. Filters and external voice-ove
 Select the video to inspect embedded tracks by language, title and codec. Import ASS or SRT for external subtitles. Choose font, alignment, outline and shadow for burned-in text. ASS styles and inline tags can override defaults.
 
 - **Extract** saves ASS or SRT. MP4 mov_text and WebVTT convert to SRT and can lose styling. Other compatible streams can be saved as .mks. PGS and VobSub images are not converted to editable text.
-- **Remove from copy** creates an MP4 without the selected track. Open the result and repeat to remove another.
+- **Cut** excludes a track from export. Use **Restore** to include it again.
 - **Edit** opens text and timestamps. Keep ASS headers and styles intact and edit Dialogue lines. **Replace in MP4 copy** replaces the selected track and puts its replacement last.
 - **Create SRT** starts a blank script. Pause at a phrase, insert a three-second cue, replace the placeholder and adjust the end. Separate cues with blank lines. **Export SRT** writes a standalone file.
 - **Apply** adds the draft to the current video. Import several SRT or ASS files together or drag them onto the window. All listed files are exported. Select a row to put it first or use × to remove it. Soft subtitles use one mov_text stream per file. ASS styling may change. Burning renders all listed files together, so check the preview for overlapping text.
@@ -140,7 +150,7 @@ Extraction and editing share a temporary cache for up to eight text tracks per p
 
 ## Building and checking
 
-See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v12.0.6/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
+See the [build guide](https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/blob/v12.1.0/packaging/BUILD_EN.txt). Translation keys in assets/i18n/ui.json are English. Each row has 13 translated entries in the order after Russian and English in src/language.rs. Keep language codes stable and verify font coverage.
 
 After building, use a short disposable clip to test both automatic quality modes, copy mode, subtitles, separate and mixed audio, queue recovery and a vertical output. Confirm that your GPU supports the selected mode before running a large batch.
 

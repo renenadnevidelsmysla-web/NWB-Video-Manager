@@ -70,7 +70,7 @@ pub fn options(p: &Preset, fmt: &str) -> Vec<String> {
     let n = (1..=7)
         .find(|n| p.nvenc_preset == format!("p{n}"))
         .unwrap_or(5);
-    let q = p.cq.clamp(1,51);
+    let q = p.cq.clamp(p.min_cq(),51);
     let mut a = vec![
         "-c:v:0".to_owned(),
         c.into(),

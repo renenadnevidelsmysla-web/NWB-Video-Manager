@@ -53,7 +53,7 @@ pub fn label(ui: &mut egui::Ui, p: &Preset) {
 }
 
 pub fn variants(p: &Preset, step: u8) -> Vec<u8> {
-    let min = 1;
+    let min = p.min_cq();
     let q = p.cq.clamp(min, 51);
     let mut list = vec![q];
     for other in [
@@ -75,7 +75,7 @@ pub fn hint() -> &'static str {
 }
 
 pub fn control(ui: &mut egui::Ui, p: &mut Preset, ready: bool) -> bool {
-    let min = 1;
+    let min = p.min_cq();
     p.cq = p.cq.clamp(min, 51);
     let mut quick = false;
     let width = ui.available_width().min(680.);
@@ -115,7 +115,7 @@ pub fn control(ui: &mut egui::Ui, p: &mut Preset, ready: bool) -> bool {
                 .into_iter()
                 .enumerate()
             {
-                let x = egui::lerp(range, (51 - q) as f32 / max as f32);
+                let x = egui::lerp(range, (51 - q.max(min)) as f32 / max as f32);
                 for y in [strip.top(), strip.bottom()] {
                     mesh.colored_vertex(egui::pos2(x, y), COLORS[i]);
                 }

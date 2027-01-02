@@ -1,4 +1,4 @@
-use crate::models::{Preset, Watermark};
+use crate::models::{OutputFormat, Preset, Watermark};
 use anyhow::{anyhow, bail, Context, Result};
 use serde_json::Value;
 use std::collections::VecDeque;
@@ -468,12 +468,17 @@ pub fn selected_output_params(preset: &Preset, info: &MediaInfo) -> (u32, u32, f
         "2160p" | "3840x2160" => Some(2160),
         "1440p" | "2560x1440" => Some(1440),
         "1080p" | "1920x1080" => Some(1080),
+        "360p"=>Some(360),
         "480p"=>Some(480),
+        "576p"=>Some(576),
         "720p" | "1280x720" => Some(720),
         // Preserve compatibility with old presets containing width and height.
         "custom" => Some(preset.width.min(preset.height)),
         _ => None,
     };
+    let short_side = if preset.output_format.animation() {
+        Some(short_side.unwrap_or(720).min(720))
+    } else { short_side };
     let (source_w, source_h) = preset.fx.geometry(info);
     let (width, height) = if let Some(short) = short_side.filter(|&v| (v as f64) < source_w.min(source_h)) {
         let short = even_dimension(short as f64);
@@ -486,7 +491,8 @@ pub fn selected_output_params(preset: &Preset, info: &MediaInfo) -> (u32, u32, f
         (even_dimension(source_w), even_dimension(source_h))
     };
     let fps = if preset.fps_mode == "source" { info.fps } else { effective_fps(info.fps,preset.fps) };
-    (width, height, fps.clamp(1.0, 240.0).min(info.fps))
+    let max_rate = if preset.output_format==OutputFormat::Gif {50.0} else {240.0};
+    (width, height, fps.clamp(1.0, max_rate).min(info.fps))
 }
 
 // NVENC's 4:2:0 formats require even dimensions. Choose the closest even
@@ -570,7 +576,7 @@ pub fn build_output_path(source: &Path, preset: &Preset) -> Result<PathBuf> {
     anyhow::ensure!(!name.contains(['/', '\\']) && !name.is_empty(),"{}",crate::settings::pick("Проверьте префикс и суффикс имени файла","Check the filename prefix and suffix"));
     fs::create_dir_all(&target_dir).with_context(|| crate::local_format!("Не удалось создать папку {}","{nwb_part0} {}",[nwb_part0="Cannot create folder"], target_dir.display()))?;
     let original = source.canonicalize().unwrap_or_else(|_| source.to_path_buf());
-    let ext = "mp4";
+    let ext = preset.output_format.ext();
     let mut candidate = target_dir.join(format!("{name}.{ext}"));
     let mut index = 1u32;
     while candidate.exists() || candidate.canonicalize().ok().as_ref() == Some(&original) {
@@ -710,6 +716,14 @@ fn build_timeline_command(
     sample: Option<SizeSample>,
     cancel: Option<&AtomicBool>,
 ) -> Result<(Vec<String>, f64)> {
+    let format=preset.output_format;
+    let animated=format.animation();
+    let mkv=format==OutputFormat::Mkv;
+    let gif=format==OutputFormat::Gif;
+    if animated {
+        anyhow::ensure!(!preset.copy_video && (gif || preset.allows_codec(&preset.codec)),
+            "Compact animations require H.265");
+    }
     if preset.hard_conflict() { bail!("{}", Preset::copy_error()); }
     if preset.copy_video && (timeline.has_extras() || preset.fx != Default::default() || !preset.watermarks.is_empty()) {
         bail!("{}",crate::settings::pick("Для монтажа снимите галочку «Копировать видео».","Uncheck Copy video to edit frames."));
@@ -719,7 +733,7 @@ fn build_timeline_command(
     let fps_arg=rate_arg(fps);
     let splice=preset.copy_video && !preset.cuts.is_empty();
     let ten=preset.copy_source_params && (main_info.pix_fmt.contains("10")||main_info.pix_fmt.contains("p010"));
-    let output_pix_fmt = if preset.codec=="libvvenc" || (crate::hardware::cpu(&preset.codec) && ten) {"yuv420p10le"} else if preset.copy_source_params && (main_info.pix_fmt.contains("10") || main_info.pix_fmt.contains("p010")) { "p010le" } else if preset.codec.ends_with("_amf") || preset.codec.ends_with("_qsv") || preset.codec.ends_with("_vaapi") {"nv12"} else { "yuv420p" };
+    let output_pix_fmt = if gif { "rgb24" } else if preset.codec=="libvvenc" || (crate::hardware::cpu(&preset.codec) && ten) {"yuv420p10le"} else if preset.copy_source_params && (main_info.pix_fmt.contains("10") || main_info.pix_fmt.contains("p010")) { "p010le" } else if preset.codec.ends_with("_amf") || preset.codec.ends_with("_qsv") || preset.codec.ends_with("_vaapi") {"nv12"} else { "yuv420p" };
     let include = |name: &str| sample.is_none_or(|s| s.clip == name);
     let preview_path = if timeline.preview_duration > 0.0 && include("preview") {
         let path = temp_dir.join("preview_selected.png");
@@ -731,9 +745,13 @@ fn build_timeline_command(
     let full_duration = timeline.full_duration;
     let volume_db = preset.audio_volume_db.clamp(-20.0, 20.0);
 
-    let mut args = vec!["-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into(), "-stats_period".into(), "0.5".into(), "-progress".into(), "pipe:1".into()];
-    if preset.delete_source_after {args.push("-xerror".into());}
-    let upload=if !preset.copy_video && preset.codec.ends_with("_vaapi"){
+    let mut args = vec!["-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into(), "-stats_period".into(), "0.5".into()];
+    if !gif {
+        // Native GIF reserves stdout for raw RGB frames.
+        args.extend(["-progress".into(),"pipe:1".into()]);
+    }
+    if preset.delete_source_after || gif {args.push("-xerror".into());}
+    let upload=if !gif && !preset.copy_video && preset.codec.ends_with("_vaapi"){
         args.extend(["-vaapi_device".into(),crate::hardware::va_device()]);
         ",hwupload"
     }else{""};
@@ -786,8 +804,8 @@ fn build_timeline_command(
         args.extend(["-f".into(),"concat".into(),"-safe".into(),"1".into(),"-i".into(),temp_dir.join("join.ffconcat").to_string_lossy().into_owned()]);
         input_index+=1;
     }
-    let soft = preset.track.is_some() && preset.subtitles.soft && sample.is_none();
-    let cover_index = if let Some(preview) = preview_path.as_ref() {
+    let soft = !animated && preset.track.is_some() && preset.subtitles.soft && sample.is_none();
+    let cover_index = if let Some(preview) = preview_path.as_ref().filter(|_|format==OutputFormat::Mp4) {
         args.push("-i".into()); args.push(preview.to_string_lossy().to_string());
         let value = input_index; input_index += 1; Some(value)
     } else { None };
@@ -809,7 +827,7 @@ fn build_timeline_command(
             map_subs.push(track.name.clone());
         }
     }
-    if sample.is_none() {
+    if !animated && sample.is_none() {
         let delay=preview_duration+timeline.intro.as_ref().map_or(0.,|(_,i)|frame_time(i.video_duration));
         for (index,lang,title) in &main_info.embedded_text {
             if preset.excluded_subs.contains(index) { continue; }
@@ -853,7 +871,7 @@ fn build_timeline_command(
             rotation_filter.push_str(&preset.fx.filters(main_info));
         }
         let mut subs=String::new();
-        if clip.name=="main" && !preset.subtitles.soft {
+        if !animated && clip.name=="main" && !preset.subtitles.soft {
             for (i,track) in preset.imports().enumerate(){
                 let dir=temp_dir.join(format!("subs{i}"));
                 fs::create_dir_all(&dir)?;
@@ -890,14 +908,21 @@ fn build_timeline_command(
         if !filters.is_empty() {args.extend(["-filter_complex".into(), filters.join(";")]);}
         args.extend(["-map".into(), if splice {format!("{splice_index}:V:0")} else if preset.copy_video {"0:V:0".into()} else {"[vout]".into()}]);
     };
-    let plan=preset.audio_plan.as_deref();
+    if gif {
+        map_video(&mut args, &filter_parts);
+        args.extend(["-an","-sn","-dn","-c:v","rawvideo","-threads:v","1","-fps_mode","passthrough","-pix_fmt","rgb24","-f","rawvideo","pipe:1"].map(String::from));
+        return Ok((args,full_duration));
+    }
+    let plan=if animated {Some(&[][..])} else {preset.audio_plan.as_deref()};
     let selected:Vec<_>=plan.unwrap_or_default().iter().map(|r|r.info.clone()).collect();
     let main_audio_streams=if plan.is_some(){&selected}else{&main_info.audio_streams};
     let mut next_input=input_index+map_subs.len()+embedded_inputs;
     let main_audio_count = main_audio_streams.len();
     let needs_timeline = preset.fx.speed!=1. || timeline.has_extras() || !preset.cuts.is_empty();
     let needs_volume = volume_db.abs() > 0.01;
-    let codecs_ok_for_copy = !main_audio_streams.is_empty() && main_audio_streams.iter().all(|t| MP4_AUDIO_COPY_CODECS.contains(&t.codec_name.as_str()));
+    let copyable_audio = |codec:&str| MP4_AUDIO_COPY_CODECS.contains(&codec)
+        || (mkv && matches!(codec,"flac"|"opus"|"vorbis"|"dts"|"truehd"|"pcm_s16le"|"pcm_s24le"|"pcm_s32le"));
+    let codecs_ok_for_copy = !main_audio_streams.is_empty() && main_audio_streams.iter().all(|t| copyable_audio(&t.codec_name));
     let mix=main_audio_count>1 && plan.is_some_and(|rows|rows.iter().any(|r|r.mix));
     let can_stream_copy = !mix && plan.is_none_or(|rows|rows.iter().all(|r|r.copyable())) && preset.audio_mode == "copy" && !needs_volume && !needs_timeline && main_audio_count > 0 && codecs_ok_for_copy;
     let any_clip_audio = plan.map_or_else(||timeline.any_audio(),|v|!v.is_empty());
@@ -906,7 +931,10 @@ fn build_timeline_command(
     let mut audio_meta_args = Vec::<String>::new();
     let mut audio_codec_args = Vec::<String>::new();
 
-    if can_stream_copy {
+    if animated {
+        map_video(&mut args, &filter_parts);
+        args.extend(["-an","-sn","-dn"].map(String::from));
+    } else if can_stream_copy {
         map_video(&mut args, &filter_parts);
         for ai in 0..main_audio_count { args.extend(["-map".into(), format!("{main_index}:a:{}",plan.map_or(ai,|r|r[ai].number))]); }
         args.extend(["-c:a".into(), "copy".into()]);
@@ -917,7 +945,7 @@ fn build_timeline_command(
         let mut mapped_audio_labels = Vec::new();
         for track_i in 0..track_count {
             if preset.copy_video && !splice && !mix && !needs_volume && preset.audio_mode=="copy"
-                && let Some(row)=plan.and_then(|rows|rows.get(track_i)) && row.copyable() && MP4_AUDIO_COPY_CODECS.contains(&row.info.codec_name.as_str()) {
+                && let Some(row)=plan.and_then(|rows|rows.get(track_i)) && row.copyable() && copyable_audio(&row.info.codec_name) {
                 mapped_audio_labels.push(format!("0:a:{}",row.number));
                 audio_codec_args.extend([format!("-c:a:{track_i}"),"copy".into()]);
                 continue;
@@ -1005,7 +1033,7 @@ fn build_timeline_command(
 
     if preset.copy_video {
         args.extend(["-c:v".into(),"copy".into()]);
-        if splice {
+        if splice && !mkv {
             let tag=match main_info.video_codec.as_str(){"hevc"=>"hev1","av1"=>"av01",_=>"avc3"};
             args.extend(["-tag:v".into(),tag.into()]);
         }
@@ -1041,21 +1069,27 @@ fn build_timeline_command(
         if can_stream_copy { args.extend(["-ss".into(), "0".into()]); }
         args.extend(["-t".into(), format!("{:.9}", window.length)]);
     }
-    args.extend(["-map_metadata".into(), main_index.to_string()]);
+    args.extend(["-map_metadata".into(), if animated {"-1".into()}else{main_index.to_string()}]);
     if !preset.copy_video {args.extend(["-metadata:s:v:0".into(), "rotate=0".into()]);}
-    let keep_chapters=sample.is_none() && preset.copy_source_params && !timeline.edited(preset);
+    let keep_chapters=!animated && sample.is_none() && preset.copy_source_params && !timeline.edited(preset);
     args.extend(["-map_chapters".into(), if keep_chapters {main_index.to_string()} else {"-1".into()}]);
     for (i,name) in map_subs.iter().enumerate(){
         args.extend(["-map".into(), format!("{}:s:0",input_index+i),
-            format!("-metadata:s:s:{i}"),format!("handler_name={name}"),
+            format!("-metadata:s:s:{i}"),format!("{}={name}",if mkv {"title"} else {"handler_name"}),
             format!("-disposition:s:{i}"),if i==0{"default".into()}else{"0".into()}]);
     }
     for (offset,(mapping,lang,title)) in embedded_maps.into_iter().enumerate(){
         let i=map_subs.len()+offset;
         args.extend(["-map".into(),mapping,format!("-metadata:s:s:{i}"),format!("language={lang}")]);
-        if !title.is_empty(){args.extend([format!("-metadata:s:s:{i}"),format!("handler_name={title}")]);}
+        if !title.is_empty(){args.extend([format!("-metadata:s:s:{i}"),format!("{}={title}",if mkv {"title"} else {"handler_name"})]);}
     }
-    args.extend(["-c:s".into(),"mov_text".into(),"-movflags".into(),"+faststart".into(),"-f".into(),"mp4".into()]);
+    if mkv {
+        args.extend(["-c:s","ass","-f","matroska"].map(String::from));
+    } else {
+        if animated { args.extend(["-tag:v:0","hvc1"].map(String::from)); }
+        else {args.extend(["-c:s","mov_text"].map(String::from));}
+        args.extend(["-movflags","+faststart","-f","mp4"].map(String::from));
+    }
     args.push(output_path.to_string_lossy().into_owned());
     Ok((args, sample.map_or(full_duration, |s| s.length)))
 }
@@ -1133,7 +1167,10 @@ pub fn run_encode(
     let timeline = Timeline::new(source, preset, ffprobe, Some(cancel))?;
     let temp_dir = TempDir::new().context(crate::settings::text("Не удалось создать временную папку"))?;
     let (args, total_duration) = build_timeline_command(ffmpeg, source, preset, output, temp_dir.path(), &timeline, None, Some(cancel))?;
-    if preset.copy_source_params && !timeline.main.chapters.is_empty() && timeline.edited(preset){chapters_omitted();}
+    if preset.output_format==OutputFormat::Gif {
+        return crate::animation::render(ffmpeg,&args,output,selected_output_params(preset,&timeline.main),total_duration,cancel,progress);
+    }
+    if !preset.output_format.animation() && preset.copy_source_params && !timeline.main.chapters.is_empty() && timeline.edited(preset){chapters_omitted();}
     let expected=if preset.copy_video && !preset.cuts.is_empty(){
         Some(crate::smart::render(ffmpeg,ffprobe,source,&timeline.main,&timeline.kept,temp_dir.path(),cancel,preset.smart)?)
     }else{None};
@@ -1150,8 +1187,8 @@ pub fn run_encode(
     if let Some(n)=expected{crate::smart::verify(ffmpeg,ffprobe,output,n,&timeline.main,cancel)?;}
     if expect_subs>0 {
         let check=output_interruptible(hidden_command(ffprobe).args(["-v","error","-select_streams","s","-show_entries","stream=codec_name","-of","csv=p=0"]).arg(output),Some(cancel))?;
-        if !check.status.success() || String::from_utf8_lossy(&check.stdout).lines().filter(|s|s.trim()=="mov_text").count()<expect_subs {
-            bail!("{}",crate::settings::pick("В MP4 отсутствуют субтитры","Missing MP4 subtitle streams"));
+        if !check.status.success() || String::from_utf8_lossy(&check.stdout).lines().filter(|s|s.trim()==if preset.output_format==OutputFormat::Mkv {"ass"} else {"mov_text"}).count()<expect_subs {
+            bail!("{}",crate::settings::pick("В результате отсутствуют субтитры","Missing output subtitle streams"));
         }
     }
     Ok(())
@@ -1184,7 +1221,8 @@ pub(crate) fn loopback_args(exe: &Path, timeline: &Timeline, source: &Path,
     let sample = SizeSample { clip:"main", start, length, timeline_start:start };
     let (mut args, _) = build_timeline_command(exe,source,p,&dir.join("unused.mp4"),
         dir,timeline,Some(sample),Some(cancel))?;
-    let end = args.iter().position(|a| a == "-movflags").context("Missing MP4 options")?;
+    let end = args.iter().rposition(|a| a == "-c:s" || a == "-movflags")
+        .context("Missing muxer options")?;
     args.truncate(end);
     let log = args.iter().position(|a| a == "-loglevel").context("Missing log level")?;
     args[log + 1] = "info".into();
@@ -1396,7 +1434,7 @@ fn measure_segment(
     let mut seconds = 0.0;
     for window in windows {
         if cancel.load(Ordering::Relaxed) { bail!(crate::settings::text("Оценка остановлена")); }
-        let sample_path = temp.join("sample.mp4");
+        let sample_path = temp.join(format!("sample.{}",preset.output_format.ext()));
         let (args, span) = build_timeline_command(ffmpeg, source, preset, &sample_path, temp, timeline, Some(window), Some(cancel))?;
         run_encode_graph(ffmpeg, ffprobe, timeline, preset, args, span, &sample_path, cancel, |_, _| {}, window.clip == "main")
             .with_context(|| crate::local_format!("Не удалось выполнить пробное кодирование ({})","{nwb_part0}{})",[nwb_part0="Sample encode failed ("], window.clip))?;
@@ -1490,7 +1528,7 @@ fn run_encode_attempt(ffmpeg: &Path, args: &[String], total_duration: f64, outpu
         bail!("{}", if tail.is_empty() { crate::local_format!("FFmpeg завершился с кодом {}","{nwb_part0} {}",[nwb_part0="FFmpeg exited with code"], status.code().unwrap_or(-1)) } else { tail });
     }
     if !output.is_file() || fs::metadata(output).map(|m| m.len()).unwrap_or(0) == 0 {
-        bail!(crate::settings::text("FFmpeg завершился, но итоговый MP4 не был создан."));
+        bail!("{}",crate::settings::pick("FFmpeg не создал итоговый файл.","FFmpeg produced no output file."));
     }
     progress(100, current_fps);
     Ok(())

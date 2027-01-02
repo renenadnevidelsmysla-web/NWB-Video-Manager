@@ -2,7 +2,7 @@
 <img src="assets/icons/heart.png" width="92" height="92" alt="">
 <h1>NWB Video Manager</h1>
 <p><strong>GPU-accelerated video compression, editing, audio tracks, and subtitles</strong></p>
-<p>12.0.6 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (beta) &nbsp; · &nbsp; Rust + FFmpeg</p>
+<p>12.1.0 &nbsp; · &nbsp; Windows x64 &nbsp; · &nbsp; Linux x86_64 (beta) &nbsp; · &nbsp; Rust + FFmpeg</p>
 <p>
 <a href="https://github.com/renenadnevidelsmysla-web/NWB-Video-Manager/releases"><strong>Download the application</strong></a>
 &nbsp; · &nbsp; <a href="#start">Quick Start</a>
@@ -14,6 +14,16 @@
 ---
 
 **NWB Video Manager** helps you compress any number of videos at your preferred quality level, prepare gaming clips, or add audio tracks and subtitles to movies. Before processing, you can compare different quality settings using a sample clip. If you are only changing the audio or adding toggleable subtitles, the original video can be preserved without re-encoding.
+
+## Output formats in 12.1.0
+
+Choose **MP4**, **GIF** or **MKV** above the codec on the Conversion tab. MP4 stays the default for existing projects and queues. The output folder now sits below encoder complexity. The resolution list adds **576p** and **360p**.
+
+- **MP4 and MKV** support video encoding, stream copy, audio processing and text subtitles. Selectable text tracks use mov_text in MP4 and ASS in MKV.
+- **GIF → Compact** saves a silent H.265 video in an `.mp4` file. CQ ranges from 28 to 51, with Optimal and Economy available. The destination service decides whether it accepts HEVC and loops the clip.
+- **GIF → Animated GIF** creates a looping `.gif` image on the CPU, up to 50 fps. It streams frames directly, merges identical frames and stores changed regions. No HEVC encoder or CQ setting is needed.
+
+Both animation modes cap the shorter side at 720 pixels, preserve proportions and skip audio and subtitles. The original stays on disk. Switch back to MP4 or MKV to use your tracks again.
 
 ## Version 10.0
 

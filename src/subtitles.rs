@@ -351,11 +351,11 @@ impl Style {
     pub fn ui(&mut self, ui: &mut egui::Ui, ass: bool, library: &mut crate::captions::Library, copy_video:bool, warning:&mut bool) {
         ui.horizontal(|ui| {
             if copy_video {
-                if ui.selectable_label(!self.soft,crate::settings::text("Хардсабы · MP4")).clicked(){*warning=true;}
+                if ui.selectable_label(!self.soft,crate::settings::pick("Хардсабы","Burn in")).clicked(){*warning=true;}
             } else {
-                ui.selectable_value(&mut self.soft, false, crate::settings::text("Хардсабы · MP4"));
+                ui.selectable_value(&mut self.soft, false, crate::settings::pick("Хардсабы","Burn in"));
             }
-            ui.selectable_value(&mut self.soft, true, crate::settings::pick("Софтсабы · MP4","Soft subtitles · MP4"));
+            ui.selectable_value(&mut self.soft, true, crate::settings::pick("Софтсабы","Soft subtitles"));
         });
         if ass && !self.soft {
             ui.checkbox(&mut self.override_ass, crate::settings::text("Заменить базовые стили ASS"));

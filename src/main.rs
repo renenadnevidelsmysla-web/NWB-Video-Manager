@@ -21,6 +21,7 @@ mod softsubs;
 mod captions;
 mod edit;
 mod media;
+mod animation;
 mod smart;
 mod extended;
 mod models;
@@ -53,3 +54,6 @@ fn main() -> eframe::Result<()> {
         }),
     )
 }
+
+#[cfg(test)]
+mod format_tests;

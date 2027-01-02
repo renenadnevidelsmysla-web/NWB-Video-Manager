@@ -91,7 +91,7 @@ pub fn start_worker(
                         anyhow::bail!("{} {}",crate::settings::pick("Файл недоступен","File unavailable"),path.display());
                     }
                 }
-                if !task.preset.copy_video {
+                if task.preset.needs_encoder() {
                     let key=(ffmpeg.clone(),task.preset.codec.clone());
                     if !verified.contains(&key){
                         encoder_available(ffmpeg,&task.preset.codec)?;
@@ -101,7 +101,7 @@ pub fn start_worker(
                 let original_meta = std::fs::metadata(&task.source)?;
                 let original_bytes = original_meta.len();
                 let original_modified = original_meta.modified()?;
-                if task.preset.auto_cq && !task.preset.copy_video{
+                if task.preset.auto_cq && task.preset.needs_encoder(){
                     let _=sender.send(WorkerEvent::TaskPhase{id:task.id.clone(),message:crate::settings::pick("Автоподбор CQ","Auto CQ").into()});
                     task.preset.cq=crate::quality::optimal(&task.source,&task.preset,&cancel_thread)?;
                 }
@@ -136,7 +136,7 @@ pub fn start_worker(
                 // result at the final name and no overwrite of an existing file.
                 let staging = tempfile::Builder::new()
                     .prefix(".nwb-result-")
-                    .suffix(".mp4")
+                    .suffix(&format!(".{}", task.preset.output_format.ext()))
                     .tempfile_in(output.parent().unwrap_or_else(|| std::path::Path::new(".")))?
                     .into_temp_path();
                 let _ = sender.send(WorkerEvent::TaskPhase {

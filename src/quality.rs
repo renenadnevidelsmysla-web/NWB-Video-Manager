@@ -93,9 +93,9 @@ struct Row {
 impl Row {
     // Failed measurements describe a probe, never the CQ we send to the encoder.
     fn automatic_cq(&self) -> u8 {
-        if self.pass { return self.p.cq; }
+        if self.pass { return self.p.cq.max(self.p.min_cq()); }
         let limits = crate::cq::limits(&self.p);
-        limits[3 - self.p.quality_mode.min(2)]
+        limits[3 - self.p.quality_mode.min(2)].max(self.p.min_cq())
     }
 }
 enum Event {
@@ -121,7 +121,7 @@ fn stamp(path: &Path) -> Option<(u64,std::time::SystemTime)> {
     Some((m.len(),m.modified().ok()?))
 }
 fn video_key(path: &Path, p: &Preset) -> String {
-    format!("{path:?}|{:?}|{:?}",stamp(path),(&p.codec,&p.nvenc_preset,p.improve,
+    format!("{path:?}|{:?}|{:?}|{:?}",stamp(path),p.output_format,(&p.codec,&p.nvenc_preset,p.improve,
         p.copy_source_params,&p.resolution_mode,p.width,p.height,&p.fps_mode,p.fps))
 }
 pub fn signature(path:&Path,p:&Preset)->String{
@@ -259,7 +259,7 @@ fn search(
     let exe = media::engine(&original).context(crate::settings::text("Нет FFmpeg"))?;
     let probe = media::find_ffprobe(Some(&exe)).context(crate::settings::text("Нет ffprobe"))?;
     let dir = tempfile::tempdir()?;
-    let clip = dir.path().join("sample.mp4");
+    let clip = dir.path().join(format!("sample.{}",original.output_format.ext()));
     let mut base = original.clone();
     // Audio does not participate in the picture metric.
     base.audio_plan = Some(Vec::new());
@@ -289,7 +289,7 @@ fn search(
             Some(format!("{}|{exe:?}|{:?}|{rw}x{rh}",video_key(&path,&p),stamp(&exe)))
         } else { None };
         let ceiling = goal.probe_ceiling(&p);
-        let mut low = 1i32;
+        let mut low = i32::from(p.min_cq());
         let mut high = ceiling;
         let mut best = None;
         let mut last = None;
@@ -419,13 +419,14 @@ impl Auto {
         let mut automatic=false;
         let mut apply = None;
         let compact=p.auto_cq;
+        if p.output_format.animation() && self.goal.mode==0 { self.goal.mode=1; }
         ui.scope(|ui|{
  if !compact{
  ui.visuals_mut().override_text_color = Some(crate::palette::ink()); ui.strong(path.file_name().unwrap_or_default().to_string_lossy());
  ui.add_enabled_ui(!self.busy() && !self.quick_requested,|ui|{
  ui.horizontal_wrapped(|ui|{ui.selectable_value(&mut self.goal.resize,false,crate::settings::text("Только CQ"));ui.selectable_value(&mut self.goal.resize,true,crate::settings::text("CQ и разрешение до 480p"));});
  ui.horizontal_wrapped(|ui|{
- egui::ComboBox::from_id_salt("goal").selected_text(crate::settings::text(MODES[self.goal.mode])).show_ui(ui,|ui|{ui.visuals_mut().override_text_color=Some(crate::palette::ink());for(i,s)in MODES.iter().enumerate(){ui.selectable_value(&mut self.goal.mode,i,crate::settings::text(s));}});
+ egui::ComboBox::from_id_salt("goal").selected_text(crate::settings::text(MODES[self.goal.mode])).show_ui(ui,|ui|{ui.visuals_mut().override_text_color=Some(crate::palette::ink());for(i,s)in MODES.iter().enumerate(){ui.add_enabled_ui(i!=0 || !p.output_format.animation(),|ui|{ui.selectable_value(&mut self.goal.mode,i,crate::settings::text(s));});}});
  match self.goal.mode{
  3=>{ui.add(egui::DragValue::new(&mut self.goal.mb).range(1.0..=1000000.).suffix(crate::settings::text(" МБ")));},
  4=>{ui.add(egui::Slider::new(&mut self.goal.ssim,0.7..=1.0).fixed_decimals(3));},

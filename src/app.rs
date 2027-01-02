@@ -1,9 +1,10 @@
+mod formats;
 mod sidecars;
 mod project;
 mod jobs;
 mod workspace;
 use crate::media::{self, MediaInfo, find_ffmpeg, find_ffprobe};
-use crate::models::{Preset, QueueTask, Watermark};
+use crate::models::{OutputFormat, Preset, QueueTask, Watermark};
 use crate::worker::{WorkerEvent, WorkerHandle, start_worker};
 use eframe::egui;
 use egui::{Color32, RichText, Vec2};
@@ -146,6 +147,7 @@ pub struct NwbVideoApp {
     presets: Vec<Preset>,
     current_preset: usize,
     preset: Preset,
+    before_animation: Option<Box<Preset>>,
     input_paths: Vec<PathBuf>,
     input_selected: HashSet<PathBuf>,
     roots:HashMap<PathBuf,PathBuf>,
@@ -206,6 +208,7 @@ impl NwbVideoApp {
             presets: vec![Preset{auto_cq:true,..Default::default()}],
             current_preset: 0, copy_warning:false,
             preset: Preset::default(),
+            before_animation: None,
             edits:Default::default(), player: Default::default(), tracks:Default::default(),frames:Default::default(),edit_warning:false,omitted:vec![],softsubs:Default::default(),
             input_paths: Vec::new(),
             input_selected: HashSet::new(),
@@ -290,6 +293,7 @@ impl NwbVideoApp {
     fn apply_preset(&mut self, i:usize){
         let enabled=self.preset.preview_enabled;
         self.auto.close();
+        self.before_animation=None;
         self.preset=self.presets[i].clone();
         self.depth_refresh=true;
         if let Some(path)=self.input_paths.get(self.active){
@@ -348,7 +352,7 @@ impl NwbVideoApp {
         if added > 0 {
             self.depth_refresh=true;
             self.auto.warnings.clear();self.auto.matched.clear();self.auto.close();
-            if self.preset.auto_cq && !self.preset.copy_video && self.worker.is_none(){
+            if self.preset.auto_cq && self.preset.needs_encoder() && self.worker.is_none(){
                 self.compare.suspend();self.tab=MainTab::Convert;
             }
             self.activate(self.input_paths.len()-1);
@@ -391,7 +395,7 @@ impl NwbVideoApp {
         }
     }
 
-    fn ready(&self)->bool{!self.auto.busy() && !self.depth.busy() && self.worker.is_none() && !self.compare.busy() && self.depth.allows(&self.hardware,&self.preset.codec)}
+    fn ready(&self)->bool{!self.auto.busy() && !self.depth.busy() && self.worker.is_none() && !self.compare.busy() && (self.preset.output_format==OutputFormat::Gif || self.depth.allows(&self.hardware,&self.preset.codec))}
 
     fn start_preview_picker(&mut self, source: PathBuf, selected: usize, purpose: PreviewPurpose) {
         self.stop_estimate_and_wait();
@@ -599,14 +603,14 @@ impl NwbVideoApp {
             self.status = crate::settings::text("Нет заданий, ожидающих обработки.").into();
             return;
         }
-        if !self.settings.experimental && pending.iter().any(|t|!t.preset.copy_video && crate::hardware::experimental(&t.preset.codec)){
+        if !self.settings.experimental && pending.iter().any(|t|t.preset.needs_encoder() && crate::hardware::experimental(&t.preset.codec)){
             self.status=crate::settings::pick("Включите экспериментальные кодеки в настройках","Enable experimental codecs in Settings").into();return;
         }
         if pending.iter().any(|t|t.preset.prefix.contains(['/','\\']) || t.preset.suffix.contains(['/','\\'])){
             self.status=crate::settings::pick("Проверьте префикс и суффикс имени файла","Check the filename prefix and suffix").into();return;
         }
         if pending.iter().any(|t|t.preset.hard_conflict()){self.copy_warning=true;return;}
-        if self.auto.busy()||self.compare.busy()||pending.iter().any(|t|!t.preset.copy_video && !self.hardware.ok(&t.preset.codec,false)){self.status=crate::settings::text("Проверьте кодировщики заданий и дождитесь завершения пробы").into();return}
+        if self.auto.busy()||self.compare.busy()||pending.iter().any(|t|t.preset.needs_encoder() && !self.hardware.ok(&t.preset.codec,false)){self.status=crate::settings::text("Проверьте кодировщики заданий и дождитесь завершения пробы").into();return}
         let deletes=pending.iter().filter(|t|t.preset.delete_source_after).count();
         if deletes>0 && delete.is_none(){self.jobs.review=deletes;return;}
         if delete==Some(false){ for t in &mut pending{t.preset.delete_source_after=false;} }
@@ -758,7 +762,7 @@ impl NwbVideoApp {
     }
 
     fn poll_estimate(&mut self) {
-        let active = !self.preset.copy_video && self.tab == MainTab::Convert && (!self.auto.open || self.preset.auto_cq) && self.ready() && self.preview_picker.is_none();
+        let active = self.preset.needs_encoder() && self.tab == MainTab::Convert && (!self.auto.open || self.preset.auto_cq) && self.ready() && self.preview_picker.is_none();
         if !active && self.estimate_request.is_none(){self.estimate_pending=None;return;}
         if active && self.estimate_checked.is_some_and(|t|t.elapsed().as_millis()<90){return;}
         self.estimate_checked=active.then(std::time::Instant::now);
@@ -811,6 +815,7 @@ impl NwbVideoApp {
         if let Some(e)=self.edits.get(&source){preset.fx=e.studio.fx.clone();}
         if !preset.cuts.is_empty()||preset.fx!=Default::default(){preset.delete_source_after=false;}
         if !preset.fx.join.is_empty(){preset.mass_compression=false;}
+        preset.prepare_animation();
         let cancel = Arc::new(AtomicBool::new(false));
         let thread_cancel = Arc::clone(&cancel);
         let (tx, rx) = mpsc::channel();
@@ -879,7 +884,7 @@ impl NwbVideoApp {
             if ui.add_enabled(self.preview_picker.is_none() && self.scans.is_empty() && (self.ready() || (self.preset.copy_video && self.worker.is_none())), action_button(&self.toolbar_icons.add_queue, crate::settings::text("Добавить в очередь"))).clicked() {
                 self.begin_queue_batch();
             }
-            if ui.add_enabled(self.worker.is_none() && !self.auto.busy() && !self.compare.busy() && self.scans.is_empty() && self.preview_picker.is_none() && (self.preset.copy_video || !self.queue.is_empty() || (!self.depth.busy() && (!self.hardware.busy() || self.depth.allows(&self.hardware,&self.preset.codec)))), action_button(&self.toolbar_icons.start_queue, crate::settings::text("Начать обработку")).fill(crate::palette::current().primary)).clicked() {
+            if ui.add_enabled(self.worker.is_none() && !self.auto.busy() && !self.compare.busy() && self.scans.is_empty() && self.preview_picker.is_none() && (!self.preset.needs_encoder() || !self.queue.is_empty() || (!self.depth.busy() && (!self.hardware.busy() || self.depth.allows(&self.hardware,&self.preset.codec)))), action_button(&self.toolbar_icons.start_queue, crate::settings::text("Начать обработку")).fill(crate::palette::current().primary)).clicked() {
                 self.start_queue();
             }
             if ui.add_enabled(self.worker.is_some(), action_button(&self.toolbar_icons.stop_queue, crate::settings::text("Остановить")).fill(Color32::from_rgb(144,54,70))).clicked() {
@@ -926,6 +931,7 @@ impl NwbVideoApp {
         p.audio_plan=self.audio.get(&path).and_then(|a|a.snapshot());
         if let Some(e)=self.edits.get(&path){p.cuts=e.cuts.clone();p.fx=e.studio.fx.clone();}
         let ready=self.ready();
+        p.prepare_animation();
         if let Some(choice)=self.auto.ui(ui,&path,&p,ready){
             self.preset.cq=choice.cq;self.preset.resolution_mode=choice.resolution_mode;
             self.invalidate_estimate();
@@ -942,7 +948,7 @@ impl NwbVideoApp {
     fn draw_convert_tab(&mut self, ui: &mut egui::Ui) {
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
             crate::interface::card(ui).show(ui,|ui| {
-                if ui.checkbox(&mut self.preset.copy_video, RichText::new(crate::settings::pick("Копировать видео","Copy video")).strong().color(crate::palette::ink())).changed() {
+                if ui.add_enabled(!self.preset.output_format.animation(),egui::Checkbox::new(&mut self.preset.copy_video, RichText::new(crate::settings::pick("Копировать видео","Copy video")).strong().color(crate::palette::ink()))).changed() {
                     self.invalidate_estimate();
                     if self.preset.copy_video {
                         if !self.incompatible_subs() {self.preset.subtitles.soft=true;}
@@ -1044,12 +1050,17 @@ impl NwbVideoApp {
                 ui.with_layout(layout,|ui| {
                 ui.vertical(|ui| {
                 ui.set_width(controls);
+                ui.heading(RichText::new(crate::settings::text("Видео")).color(crate::palette::ink()));
+                self.format_picker(ui);
+                let animated=self.preset.output_format.animation();
+                let gif=self.preset.output_format==OutputFormat::Gif;
                 if self.preset.copy_video {
-                    ui.heading(crate::settings::pick("Исходный видеопоток · MP4","Original video stream · MP4"));
+                    ui.heading(format!("{} · {}",crate::settings::pick("Исходный видеопоток","Original video stream"),self.preset.output_format.label()));
+                    self.folder_controls(ui);
                     ui.label(crate::settings::pick("Кодек, разрешение и частота кадров сохраняются.","Codec, resolution and frame rate are preserved."));
                 } else {
-                ui.heading(RichText::new(crate::settings::text("Видео")).color(crate::palette::ink()));
-                egui::Grid::new(("video_settings_grid",scale.to_bits(),stacked)).max_col_width((controls - 174.*scale - 28.).max(260.)).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                egui::Grid::new(("video_settings_grid",scale.to_bits(),stacked,gif)).max_col_width((controls - 174.*scale - 28.).max(260.)).num_columns(2).spacing([14.0, 8.0]).show(ui, |ui| {
+                    if !gif {
                     ui.colored_label(crate::palette::ink(), crate::settings::text("Кодек"));
                     let mut title=crate::hardware::label(&self.preset.codec);
                     if self.depth.busy() || (self.hardware.busy() && !self.depth.allows(&self.hardware,&self.preset.codec)){title.push_str(" …")}else if !self.depth.allows(&self.hardware,&self.preset.codec){title.push_str(" ×")}
@@ -1058,7 +1069,7 @@ impl NwbVideoApp {
                         let width=((ui.available_width()-2.*ui.spacing().item_spacing.x)/3.).max(112.);
                         for (mode,label) in [crate::settings::text("Качество"),crate::settings::text("Оптимальный"),crate::settings::text("Экономичный")].into_iter().enumerate(){
                             let active=self.preset.auto_cq && self.preset.quality_mode==mode;
-                            if ui.add_sized([width,34.],egui::Button::new(label).selected(active)).clicked(){
+                            if ui.add_enabled(!animated || mode!=0,egui::Button::new(label).min_size(egui::vec2(width,34.)).selected(active)).clicked(){
                                 self.auto.close();
                                 self.preset.auto_cq=true;
                                 self.preset.quality_mode=mode;
@@ -1068,7 +1079,7 @@ impl NwbVideoApp {
                     let mut below=false;
                     ui.horizontal(|ui|{egui::ComboBox::from_id_salt("codec").selected_text(title).show_ui(ui,|ui|{
                         for c in crate::hardware::CODECS{
-                            if crate::hardware::experimental(c) && !self.settings.experimental{continue;}
+                            if !self.preset.allows_codec(c) || (crate::hardware::experimental(c) && !self.settings.experimental){continue;}
                             ui.add_enabled_ui(self.depth.allows(&self.hardware,c),|ui|{ui.selectable_value(&mut self.preset.codec,c.into(),crate::hardware::label(c));});
                         }
                         if ui.button(crate::settings::text("Проверка оборудования")).clicked(){self.hardware.report=true;}
@@ -1122,11 +1133,26 @@ impl NwbVideoApp {
                             .on_hover_text(if supported {crate::hardware::extras(c).join(" ")}else{crate::settings::pick("Недоступно для этого кодировщика","Unavailable for this encoder").to_string()});
                     });
                     }); ui.end_row();
+                    }
+                    ui.colored_label(crate::palette::ink(),crate::settings::text("Папка результата"));
+                    self.folder_controls(ui);
+                    ui.end_row();
                     let (side,rate)=self.depth.limit;
-                    ui.colored_label(crate::palette::ink(), crate::settings::text("Параметры источника")); if ui.checkbox(&mut self.preset.copy_source_params, crate::settings::pick("Сохранить метаданные (цвет / 10-bit / главы)","Preserve metadata (color / 10-bit / chapters)")).changed(){self.depth.preserve=self.preset.copy_source_params;} ui.end_row();
+                    let side=if animated {side.min(720)}else{side};
+                    let rate=if gif {rate.min(50.)}else{rate};
+                    if !gif {
+                        ui.colored_label(crate::palette::ink(), crate::settings::text("Параметры источника"));
+                        let label = if animated {crate::settings::pick("Сохранить цвет и 10 бит","Preserve color and 10-bit depth")}
+                            else {crate::settings::pick("Сохранить метаданные (цвет / 10-bit / главы)","Preserve metadata (color / 10-bit / chapters)")};
+                        if ui.checkbox(&mut self.preset.copy_source_params,label).changed(){self.depth.preserve=self.preset.copy_source_params;}
+                        ui.end_row();
+                    }
                     ui.colored_label(crate::palette::ink(), crate::settings::text("Разрешение"));
-                    egui::ComboBox::from_id_salt("resolution").selected_text(resolution_label(&self.preset.resolution_mode)).show_ui(ui, |ui| {
-                        for (key, label) in [("source", crate::settings::text("Как в источнике")), ("2160p", "2160p (4K)"), ("1440p", "1440p (2K)"), ("1080p", "1080p (Full HD)"), ("720p", "720p (HD)"), ("480p","480p"), ("custom", crate::settings::text("Пользовательское"))] {
+                    let source_label=if animated {crate::settings::pick("До 720p","Up to 720p")}else{crate::settings::text("Как в источнике")};
+                    let selected=if self.preset.resolution_mode=="source" {source_label}else{resolution_label(&self.preset.resolution_mode)};
+                    egui::ComboBox::from_id_salt("resolution").selected_text(selected).show_ui(ui, |ui| {
+                        for (key, label) in [("source", source_label), ("2160p", "2160p (4K)"), ("1440p", "1440p (2K)"), ("1080p", "1080p (Full HD)"), ("720p", "720p (HD)"), ("576p","576p"), ("480p","480p"), ("360p","360p"), ("custom", crate::settings::text("Пользовательское"))] {
+                            if animated && matches!(key,"2160p"|"1440p"|"1080p") {continue;}
                             let enabled=key=="source" || side>=key.trim_end_matches('p').parse::<u32>().unwrap_or(2);
                             if ui.add_enabled_ui(enabled,|ui|ui.selectable_value(&mut self.preset.resolution_mode, key.into(), label)).inner.changed() && key=="custom" {
                                 let v=self.preset.width.min(self.preset.height).min(side);
@@ -1134,6 +1160,7 @@ impl NwbVideoApp {
                             }
                         }
                     }); ui.end_row();
+                    if self.preset.resolution_mode=="custom" {
                     ui.colored_label(crate::palette::ink(), crate::settings::text("Разрешение"));
                     ui.horizontal_wrapped(|ui| {
                         // Read the shorter side of old custom presets. Keep
@@ -1146,6 +1173,7 @@ impl NwbVideoApp {
                             self.preset.height = short_side;
                         }
                     }); ui.end_row();
+                    }
                     ui.colored_label(crate::palette::ink(), "FPS");
                     egui::ComboBox::from_id_salt("fps_mode").selected_text(fps_label(&self.preset.fps_mode)).show_ui(ui, |ui| {
                         for (key, label) in [("source", crate::settings::text("Как в источнике")), ("23.976", "23.976"), ("24", "24"), ("25", "25"), ("30", "30"), ("50", "50"), ("59.94", "59.94"), ("60", "60"), ("120", "120"), ("custom", crate::settings::text("Пользовательское"))] {
@@ -1155,8 +1183,10 @@ impl NwbVideoApp {
                             }
                         }
                     }); ui.end_row();
+                    if !gif || self.preset.fps_mode=="custom" {
                     ui.colored_label(crate::palette::ink(), crate::settings::text("Свой FPS"));
                     ui.add_enabled(self.preset.fps_mode == "custom", egui::DragValue::new(&mut self.preset.fps).range(1.0..=rate.max(1.)).clamp_existing_to_range(false).speed(0.1).max_decimals(3)); ui.end_row();
+                    }
                     if self.preset.fps_mode!="source" && self.preset.fps_mode!="custom" {
                         self.preset.fps=self.preset.fps_mode.parse().unwrap_or(30.);
                     }
@@ -1171,6 +1201,7 @@ impl NwbVideoApp {
                 });
             });
 
+            if !self.preset.output_format.animation() {
             crate::interface::card(ui).show(ui,|ui| {
                 ui.heading(RichText::new(crate::settings::text("Аудио")).color(crate::palette::ink()));
                 if self.preset.copy_video {ui.weak(crate::settings::pick("Внешние и обработанные дорожки сохраняются в AAC.","External and processed tracks are encoded as AAC."));}
@@ -1194,6 +1225,7 @@ impl NwbVideoApp {
                 });
             });
 
+            }
             if !self.preset.copy_video {
             crate::interface::card(ui).show(ui,|ui| {
                 ui.heading(RichText::new(crate::settings::text("Общий таймлайн")).color(crate::palette::ink()));
@@ -1245,17 +1277,11 @@ impl NwbVideoApp {
             }
             crate::interface::card(ui).show(ui,|ui| {
                 ui.heading(RichText::new(crate::settings::text("Файлы и сохранение")).color(crate::palette::ink()));
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(crate::settings::text("Папка результата"));
-                    ui.add_enabled(!self.preset.save_to_source_folder, egui::TextEdit::singleline(&mut self.preset.output_dir).desired_width(420.0));
-                    if ui.add_enabled(!self.preset.save_to_source_folder, egui::Button::new(crate::settings::text("Обзор…"))).clicked() { self.choose_output_dir(); }
-                });
-                ui.checkbox(&mut self.preset.save_to_source_folder, crate::settings::text("Сохранять в исходную папку"));
                 ui.checkbox(&mut self.preset.save_file_dates, crate::settings::text("Сохранять даты создания и изменения исходного файла"));
-                if !self.preset.copy_video {ui.checkbox(&mut self.preset.delete_source_after, crate::settings::text("Удалить исходное видео после успешного кодирования"));
+                if self.preset.needs_encoder() && !self.preset.output_format.animation() {ui.checkbox(&mut self.preset.delete_source_after, crate::settings::text("Удалить исходное видео после успешного кодирования"));
                 }
                 self.preset.batch.ui(ui);
-                if !self.preset.copy_video {
+                if self.preset.needs_encoder() && !self.preset.output_format.animation() {
                 ui.checkbox(&mut self.preset.mass_compression, crate::settings::text("Режим массового сжатия"))
                     .on_hover_text(crate::settings::text("Пробная оценка перед кодированием. Результат сохраняется только если фактически меньше оригинала."));
                 ui.colored_label(crate::palette::current().muted, crate::settings::text("Хорошо помогает при сжатии огромного числа файлов – если итоговый файл будет весить больше оригинала, то сжатие не будет происходить"));
@@ -1310,8 +1336,10 @@ impl NwbVideoApp {
                         if rows.is_empty(){self.tracks.remove(&current);}
                         if remove.is_some() || select.is_some(){self.invalidate_estimate();}
                     }
-                    ui.weak(if self.preset.subtitles.soft{
-                        crate::settings::pick("Все файлы станут отдельными дорожками MP4. Выберите строку для предпросмотра. Стили ASS могут измениться.","Each file becomes a separate MP4 track. Select a row to preview. ASS styles may change.")
+                    ui.weak(if self.preset.subtitles.soft && self.preset.output_format==OutputFormat::Mkv {
+                        crate::settings::pick("Каждый файл станет отдельной дорожкой MKV.","Each file becomes a separate MKV track.")
+                    }else if self.preset.subtitles.soft{
+                        crate::settings::pick("Каждый файл станет отдельной дорожкой. Выберите строку для предпросмотра. Стили ASS могут измениться.","Each file becomes a separate track. Select a row to preview. ASS styles may change.")
                     }else{crate::settings::pick("Все дорожки будут вшиты одновременно. Реплики могут перекрываться.","All tracks will be burned in together. Cues can overlap.")});
                     ui.separator();
                     if let Some(t)=self.softsubs.entry(current.clone()).or_default().ui(ui,&current,track.as_deref(),self.player.cursor().0){
@@ -1449,7 +1477,7 @@ impl NwbVideoApp {
                 });
                 if play{reveal=Some(task.output.as_ref().filter(|p|p.is_file()).unwrap_or(&task.source));}
                 if let Some(path)=reveal && let Err(e)=crate::batch::shell(path,play){self.status=e.to_string();}
-                let subs=task.preset.track.as_ref().map(|t|format!("\n{} · {}",t.name,if task.preset.subtitles.soft{"MP4 · soft"}else{"MP4 · hard"})).unwrap_or_default();
+                let subs=task.preset.track.as_ref().map(|t|format!("\n{} · {}",t.name,if task.preset.subtitles.soft{"soft"}else{"hard"})).unwrap_or_default();
                 let edits=if task.preset.cuts.is_empty(){String::new()}else{crate::local_format!("\nВырезов: {}","\n{nwb_part2} {}",[nwb_part2="Cuts:"],task.preset.cuts.len())};
                 response.on_hover_text(format!("{}{subs}{edits}\n{}",task.source.display(),task.result));
                 let progress = task.fps.map(|v| crate::local_format!("{}%  |  {v:.1} кадр/с","{}%  /  {v:.1} fps",task.progress))
@@ -1457,7 +1485,7 @@ impl NwbVideoApp {
                 let sizes=task.sizes.map(|(a,b)|format!("{} → {}\n{}",media::size_text(a),media::size_text(b),jobs::savings(a,b))).unwrap_or_else(||"—".into());
                 let mut x = rect.left();
                 for (i,(value,w)) in [(index+1).to_string(), task.source.file_name().unwrap_or_default().to_string_lossy().into_owned(),
-                        if task.preset.copy_video {crate::settings::pick("Копирование · MP4","Copy · MP4").to_string()} else {crate::settings::text(&task.preset.name).into()},crate::settings::text(&task.status).into(),progress,sizes,crate::settings::text(&task.result).into()].into_iter().zip(widths).enumerate() {
+                        format!("{} · {}",task.preset.output_format.label(), if task.preset.copy_video {crate::settings::pick("Копирование","Copy")} else {crate::settings::text(&task.preset.name)}),crate::settings::text(&task.status).into(),progress,sizes,crate::settings::text(&task.result).into()].into_iter().zip(widths).enumerate() {
                     let cell = egui::Rect::from_min_size(egui::pos2(x,rect.top()),egui::vec2(w,row_h));
                     let painter = ui.painter().with_clip_rect(cell);
                     if i==4 {
@@ -1654,7 +1682,7 @@ impl NwbVideoApp {
 impl eframe::App for NwbVideoApp {
     // eframe 0.38 separates process/event polling from UI drawing.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if (self.preset.copy_video || self.input_paths.is_empty()) && self.auto.open { self.auto.close(); }
+        if (!self.preset.needs_encoder() || self.input_paths.is_empty()) && self.auto.open { self.auto.close(); }
         self.auto.poll();
         self.poll_worker();
         let saved = self.save_queue();
@@ -1681,9 +1709,9 @@ impl eframe::App for NwbVideoApp {
             self.status=crate::settings::text("Как в источнике").into();
         }
         self.compare.poll(self.input_paths.get(self.active));
-        if self.hardware.poll() && !self.depth.allows(&self.hardware,&self.preset.codec){
+        if self.hardware.poll() && self.preset.output_format!=OutputFormat::Gif && !self.depth.allows(&self.hardware,&self.preset.codec){
             let family=self.preset.codec.split('_').next().unwrap_or("");
-            if let Some(c)=crate::hardware::CODECS.into_iter().filter(|c|(!crate::hardware::experimental(c)||self.settings.experimental) && self.depth.allows(&self.hardware,c)).max_by_key(|c|c.starts_with(family)){
+            if let Some(c)=crate::hardware::CODECS.into_iter().filter(|c|self.preset.allows_codec(c) && (!crate::hardware::experimental(c)||self.settings.experimental) && self.depth.allows(&self.hardware,c)).max_by_key(|c|c.starts_with(family)){
                 self.preset.codec=c.into();self.status=crate::local_format!("Выбран доступный кодировщик {}","{nwb_part0} {}",[nwb_part0="Available encoder selected:"],crate::hardware::label(c));
             }else{self.status=crate::settings::text("Нет доступных кодировщиков. В меню кодека откройте «Проверка оборудования».").into();}
         }
@@ -1732,7 +1760,9 @@ impl eframe::App for NwbVideoApp {
         });
         let (subs,videos): (Vec<_>,Vec<_>)=dropped.into_iter().partition(|p|!p.is_dir() && p.extension().and_then(|v|v.to_str()).is_some_and(|x|x.eq_ignore_ascii_case("ass")||x.eq_ignore_ascii_case("srt")));
         if !videos.is_empty(){self.add_input_paths(videos);}
-        if !subs.is_empty(){
+        if !subs.is_empty() && self.preset.output_format.animation() {
+            self.status=crate::settings::pick("Для субтитров выберите MP4 или MKV.","Choose MP4 or MKV for subtitles.").into();
+        } else if !subs.is_empty(){
             self.tab=MainTab::Subtitles;
             if let Some(src)=self.input_paths.get(self.active).cloned(){
                 for file in subs {self.import_track(&src,&file);}
@@ -1791,13 +1821,20 @@ impl eframe::App for NwbVideoApp {
                 if self.monitor.error.is_empty(){ui.add(egui::Label::new(crate::settings::text(&self.status)).truncate()).on_hover_text(&self.status);}else{ui.colored_label(crate::palette::warning(),&self.monitor.error);}
             });
         });
+        let animated=self.preset.output_format.animation();
+        let native_gif=self.preset.output_format==OutputFormat::Gif;
+        if (animated && matches!(self.tab,MainTab::Audio|MainTab::Subtitles)) || (native_gif && self.tab==MainTab::Compare) {
+            self.tab=MainTab::Convert;
+        }
         egui::CentralPanel::default().show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
                 if crate::interface::tab(ui,self.tab==MainTab::Convert,crate::settings::text("Конвертация"),self.settings.reduce_motion) { self.tab = MainTab::Convert; }
+                ui.add_enabled_ui(!animated, |ui| {
                 if crate::interface::tab(ui,self.tab==MainTab::Audio,crate::settings::text("Аудио"),self.settings.reduce_motion){self.tab=MainTab::Audio;}
                 if crate::interface::tab(ui,self.tab==MainTab::Subtitles,crate::settings::text("Субтитры"),self.settings.reduce_motion){self.tab=MainTab::Subtitles;}
+                });
                 if crate::interface::tab(ui,self.tab==MainTab::Edit,crate::settings::text("Редактирование"),self.settings.reduce_motion){self.tab=MainTab::Edit;}
-                if crate::interface::tab(ui,self.tab==MainTab::Compare,crate::settings::text("Сравнение"),self.settings.reduce_motion) && self.tab!=MainTab::Compare{
+                if !native_gif && crate::interface::tab(ui,self.tab==MainTab::Compare,crate::settings::text("Сравнение"),self.settings.reduce_motion) && self.tab!=MainTab::Compare{
                     self.stop_estimate_and_wait();self.compare.poll(self.input_paths.get(self.active));
                     if matches!(self.tab,MainTab::Convert|MainTab::Edit){self.compare.enter(self.player.cursor());}
                     self.tab=MainTab::Compare;
@@ -1863,7 +1900,7 @@ impl eframe::App for NwbVideoApp {
                 },
                 MainTab::Compare=>{
                     self.player.pause();
-                    if ui.add_enabled(!self.input_paths.is_empty(),egui::Button::new(crate::settings::text("Автоподбор качества"))).clicked(){self.compare.suspend();self.auto.close();self.preset.auto_cq=false;self.auto.open=true;self.tab=MainTab::Convert;return;}
+                    if ui.add_enabled(!animated && !self.input_paths.is_empty(),egui::Button::new(crate::settings::text("Автоподбор качества"))).clicked(){self.compare.suspend();self.auto.close();self.preset.auto_cq=false;self.auto.open=true;self.tab=MainTab::Convert;return;}
 
                     let ready=self.ready(); let before=(self.preset.cq,self.preset.nvenc_preset.clone());
                     egui::ScrollArea::vertical().id_salt("compare_scroll").show(ui,|ui|self.compare.show(ui,&mut self.preset,ready)); if std::mem::take(&mut self.compare.quick_requested){self.compare.suspend();self.auto.close();self.preset.auto_cq=true;self.preset.quality_mode=1;self.tab=MainTab::Convert;} if before.0!=self.preset.cq{self.preset.auto_cq=false;self.auto.close();} if before!=(self.preset.cq,self.preset.nvenc_preset.clone()){self.invalidate_estimate();}
@@ -1925,7 +1962,7 @@ pub(crate) fn nvenc_speed_label(preset: &str) -> &'static str {
 }
 
 fn resolution_label(value: &str) -> &'static str {
-    match value { "2160p" | "3840x2160" => "2160p (4K)", "1440p" | "2560x1440" => "1440p (2K)", "1080p" | "1920x1080" => "1080p (Full HD)", "720p" | "1280x720" => "720p (HD)", "480p"=>"480p", "custom" => crate::settings::text("Пользовательское"), _ => crate::settings::text("Как в источнике") }
+    match value { "2160p" | "3840x2160" => "2160p (4K)", "1440p" | "2560x1440" => "1440p (2K)", "1080p" | "1920x1080" => "1080p (Full HD)", "720p" | "1280x720" => "720p (HD)", "576p"=>"576p", "480p"=>"480p", "360p"=>"360p", "custom" => crate::settings::text("Пользовательское"), _ => crate::settings::text("Как в источнике") }
 }
 
 fn fps_label(value: &str) -> &'static str {
@@ -1975,6 +2012,8 @@ fn player_is_below_inputs_in_video_group() {
         assert_eq!(mesh.indices.len(),24);
         assert!(mesh.vertices[8].pos.x-mesh.vertices[0].pos.x>200.);
         assert!(mesh.vertices[8].pos.x<screen.x);
+        assert!(pos("GIF").y < pos(crate::settings::text("Кодек")).y);
+        assert!(pos(crate::settings::text("Папка результата")).y > pos(crate::settings::text("Сложность / preset")).y);
         assert!(pos(crate::settings::text("Свой FPS")).y - pos(crate::settings::text("Кодек")).y < 600.);
         let video = pos(crate::settings::text("Видео"));
         eprintln!("width {width}, player {screen:?}, video {video:?}");

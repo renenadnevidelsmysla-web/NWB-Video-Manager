@@ -178,7 +178,7 @@ impl Compare {
                 let values=crate::cq::variants(&p,step);
                 for cq in values {
                     p.cq = cq;
-                    let path = dir.path().join(format!("cq{cq}.mp4"));
+                    let path = dir.path().join(format!("cq{cq}.{}",p.output_format.ext()));
                     let (reference, bytes, saving) =
                         media::compare_clip(&source, &p, start, len as f64, &path, &stop)?;
                     items.push(Sample {
@@ -429,7 +429,7 @@ impl Compare {
                 )
                 .clicked()
             {
-                p.cq = batch.items[self.selected].cq;
+                p.cq = batch.items[self.selected].cq.max(p.min_cq());
             }
         });
         let item = &batch.items[self.selected];

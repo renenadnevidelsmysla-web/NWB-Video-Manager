@@ -306,7 +306,7 @@ impl NwbVideoApp {
                     "Completed jobs are skipped. The interrupted file will restart from the beginning with its saved settings."
                 ));
                 let waiting = self.hardware.busy() && self.queue.iter().filter(|t| pending(t))
-                    .any(|t| !t.preset.copy_video && !self.hardware.ok(&t.preset.codec,false));
+                    .any(|t| t.preset.needs_encoder() && !self.hardware.ok(&t.preset.codec,false));
                 if waiting { ui.spinner(); }
                 if ui.add_enabled(!waiting && count>0, egui::Button::new(pick("Продолжить очередь","Resume queue"))).clicked() {
                     self.dismiss_recovery();

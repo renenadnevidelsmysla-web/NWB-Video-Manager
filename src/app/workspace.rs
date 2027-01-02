@@ -112,7 +112,7 @@ impl NwbVideoApp {
             if cuts > 0 {
                 ui.strong(format!("{}  {cuts}", pick("Вырезы", "Cuts")));
             }
-            if let Some(tracks) = self.tracks.get(&path) {
+            if !self.preset.output_format.animation() && let Some(tracks) = self.tracks.get(&path) {
                 ui.strong(format!(
                     "{}  {}",
                     pick("Субтитры", "Subtitles"),
@@ -156,7 +156,9 @@ impl NwbVideoApp {
         crate::batch::apply_tree(&mut preset, source, self.roots.get(source));
         let (dir, name) = media::output_plan(source, &preset);
         let cuts = self.edits.get(source).is_some_and(|e| !e.cuts.is_empty());
-        let mode = if !preset.copy_video {
+        let mode = if preset.output_format==OutputFormat::Gif {
+            "GIF89a · CPU".into()
+        } else if !preset.copy_video {
             format!(
                 "{}   ·   CQ {}",
                 crate::hardware::label(&preset.codec),
@@ -177,7 +179,7 @@ impl NwbVideoApp {
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(RichText::new("MP4").color(theme.accent).strong());
+                    ui.label(RichText::new(preset.output_format.label()).color(theme.accent).strong());
                     ui.strong(mode);
                     if self.worker.is_none() && ui.small_button(pick("Папка…", "Folder…")).clicked()
                     {
@@ -187,7 +189,7 @@ impl NwbVideoApp {
                         }
                     }
                 });
-                ui.add(egui::Label::new(format!("{name}.mp4")).truncate())
+                ui.add(egui::Label::new(format!("{name}.{}",preset.output_format.ext())).truncate())
                     .on_hover_text(pick(
                         "Если имя занято, программа добавит номер.",
                         "If this name is taken, a number will be added.",

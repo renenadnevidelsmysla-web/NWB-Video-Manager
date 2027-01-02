@@ -41,6 +41,8 @@ impl Default for Watermark {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Preset {
+    #[serde(skip_serializing_if="OutputFormat::is_default")]
+    pub output_format: OutputFormat,
     pub improve:bool,
     #[serde(default="optimal_mode")] pub quality_mode:usize,
     pub auto_cq:bool,
@@ -96,6 +98,7 @@ impl Default for Preset {
     fn default() -> Self {
         Self {
             name: "Стандарт".into(),
+            output_format: OutputFormat::Mp4,
             improve:false,quality_mode:1,auto_cq:false,excluded_subs:vec![],extra_tracks:vec![],copy_video:false,smart:false, audio_plan:None,fx: Default::default(),cuts: vec![],
             subtitles: Default::default(), track: None,
             codec: "hevc_nvenc".into(),
@@ -132,18 +135,83 @@ impl Default for Preset {
     }
 }
 
+/// GIF-style clips are explicitly silent HEVC in MP4. Gif always means GIF89a.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OutputFormat {
+    #[default]
+    Mp4,
+    Mkv,
+    GifVideo,
+    Gif,
+}
+impl OutputFormat {
+    fn is_default(&self) -> bool { *self == Self::Mp4 }
+    pub fn animation(self) -> bool { matches!(self, Self::GifVideo | Self::Gif) }
+    pub fn ext(self) -> &'static str {
+        match self { Self::Mkv => "mkv", Self::Gif => "gif", _ => "mp4" }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Mp4 => "MP4", Self::Mkv => "MKV",
+            Self::GifVideo => "GIF · H.265 (.mp4)", Self::Gif => "GIF",
+        }
+    }
+}
 impl Preset {
+    pub fn min_cq(&self) -> u8 { if self.output_format.animation() {28} else {1} }
+    pub fn needs_encoder(&self) -> bool { !self.copy_video && self.output_format != OutputFormat::Gif }
+    pub fn allows_codec(&self, codec: &str) -> bool {
+        !self.output_format.animation() || codec.starts_with("hevc_")
+    }
+    pub fn constrain_animation(&mut self) {
+        if !self.output_format.animation() { return; }
+        self.copy_video = false;
+        self.smart = false;
+        // A silent animation is not a replacement for the original with sound.
+        self.delete_source_after = false;
+        self.mass_compression = false;
+        if self.output_format==OutputFormat::Gif && self.fps_mode!="source"
+            && self.fps_mode.parse::<f64>().unwrap_or(self.fps)>50.0 {
+            self.fps_mode="source".into();
+        }
+        self.quality_mode = self.quality_mode.clamp(1, 2);
+        self.cq = self.cq.clamp(28, 51);
+        if !self.allows_codec(&self.codec) { self.codec = "hevc_nvenc".into(); }
+        match self.resolution_mode.as_str() {
+            "source" | "720p" | "576p" | "480p" | "360p" => (),
+            "custom" => {
+                let short = self.width.min(self.height).clamp(2,720);
+                self.width = short;
+                self.height = short;
+            }
+            _ => self.resolution_mode = "source".into(),
+        }
+    }
+
+    /// Only strip per-clip edits in the export snapshot. Switching formats in
+    /// the editor must leave every audio mix and subtitle track intact.
+    pub fn prepare_animation(&mut self) {
+        if !self.output_format.animation() { return; }
+        self.constrain_animation();
+        if self.output_format == OutputFormat::Gif { self.auto_cq = false; }
+        self.track = None;
+        self.extra_tracks.clear();
+        self.excluded_subs.clear();
+        self.audio_plan = Some(Vec::new());
+    }
     pub fn imports(&self)->impl Iterator<Item=&crate::subtitles::Track>{
         self.track.as_deref().into_iter().chain(self.extra_tracks.iter())
     }
     pub fn hard_conflict(&self) -> bool {
-        self.copy_video && self.track.is_some() && !self.subtitles.soft
+        !self.output_format.animation() && self.copy_video && self.track.is_some() && !self.subtitles.soft
     }
     pub fn copy_error() -> &'static str {
-        crate::settings::pick("Чтобы встроить хардсабы в кадры, снимите галочку «Копировать видео» во вкладке конвертации. Для копирования выберите «Софтсабы · MP4».",
-            "To burn subtitles into frames, uncheck Copy video on the conversion tab. To keep the video stream, select soft subtitles (MP4).")
+        crate::settings::pick("Чтобы встроить хардсабы в кадры, снимите галочку «Копировать видео» во вкладке конвертации. Для копирования выберите «Софтсабы».",
+            "To burn subtitles into frames, uncheck Copy video on the conversion tab. To keep the video stream, select soft subtitles.")
     }
     pub fn prepare_copy(&mut self) {
+        self.prepare_animation();
         if !self.copy_video { return; }
         self.mass_compression=false;
         self.delete_source_after=false;
@@ -183,6 +251,7 @@ impl Preset {
         if !matches!(self.audio_bitrate.as_str(), "96k" | "128k" | "160k" | "192k" | "256k" | "320k") {
             self.audio_bitrate = "192k".into();
         }
+        self.constrain_animation();
         self.watermarks.retain(|w| !w.text.trim().is_empty());
     }
 }
@@ -206,7 +275,8 @@ pub struct QueueTask {
 }
 
 impl QueueTask {
-    pub fn new(source: PathBuf, preset: Preset) -> Self {
+    pub fn new(source: PathBuf, mut preset: Preset) -> Self {
+        preset.prepare_animation();
         Self {
             active_run:false, sizes:None,
             id: uuid::Uuid::new_v4().simple().to_string(),

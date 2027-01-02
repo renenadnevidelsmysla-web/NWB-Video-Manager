@@ -160,6 +160,7 @@ impl Project {
         app.estimate_cache.clear();
         app.selected_watermark = None;
         app.auto.close();app.auto.matched.clear();
+        app.before_animation = None;
         app.preset = self.preset;
         // Project settings are a draft. Saving one must never overwrite a local preset.
         app.current_preset = app.presets.len();

@@ -93,6 +93,7 @@ pub mod snapshot {
         p.fx = fx;
         p.audio_plan = audio;
         p.track = track.map(std::sync::Arc::new);
+        p.prepare_animation();
         Ok(p)
     }
 }
