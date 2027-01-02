@@ -2079,9 +2079,9 @@ Dialogue: 1,0:00:00.50,0:00:09.00,Default,,0,0,0,,{\pos(90,160)\b1}Привет,
         let rotated = temp.path().join("phone.mp4");
         let anamorphic = temp.path().join("anamorphic.mp4");
         for (path, size, sar) in [
-            (&landscape, "320x180", "1/1"),
-            (&portrait, "180x320", "1/1"),
-            (&anamorphic, "240x180", "4/3"),
+            (&landscape, "1536x864", "1/1"),
+            (&portrait, "864x1536", "1/1"),
+            (&anamorphic, "1152x864", "4/3"),
         ] {
             run(hidden_command(&ffmpeg)
                 .args(["-y", "-v", "error", "-f", "lavfi", "-i"])
@@ -2093,6 +2093,7 @@ Dialogue: 1,0:00:00.50,0:00:09.00,Default,,0,0,0,,{\pos(90,160)\b1}Привет,
             .args(["-y", "-v", "error", "-display_rotation", "90", "-i"])
             .arg(&landscape).args(["-c", "copy"]).arg(&rotated));
 
+        // Exercise real downscaling. Small sources are never enlarged.
         let mut preset = Preset { resolution_mode: "720p".into(), ..Preset::default() };
         for (i, (source, expected_w, expected_h)) in [
             (&landscape, 1280, 720),
